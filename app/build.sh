@@ -9,6 +9,9 @@ swiftc -O -parse-as-library app/main.swift -o "$APP/Contents/MacOS/MoodleSync"
 cp moodlesync/*.py "$APP/Contents/Resources/engine/moodlesync/"
 
 cp app/assets/calm.png app/assets/offline.png app/assets/done.png app/assets/menubar-*.png "$APP/Contents/Resources/"
+for f in app/assets/welcome-*.jpg; do
+  if [ -f "$f" ]; then cp "$f" "$APP/Contents/Resources/"; fi
+done
 VERSION="$(cat VERSION)"
 SET="$BUILD/AppIcon.iconset"; mkdir "$SET"
 for s in 16 32 128 256 512; do

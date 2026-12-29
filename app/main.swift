@@ -115,7 +115,7 @@ enum Page: String, CaseIterable, Identifiable {
 let imageCache = NSCache<NSString, NSImage>()
 func iconImage(_ name: String) -> NSImage? {
     if let done = imageCache.object(forKey: name as NSString) { return done }
-    guard let image = Bundle.main.url(forResource: name, withExtension: "png").flatMap({ NSImage(contentsOf: $0) }) else { return nil }
+    guard let image = ["png", "jpg"].lazy.compactMap({ Bundle.main.url(forResource: name, withExtension: $0) }).first.flatMap({ NSImage(contentsOf: $0) }) else { return nil }
     imageCache.setObject(image, forKey: name as NSString)
     return image
 }
@@ -953,13 +953,40 @@ struct NewsRow: View {
 struct ConnectView: View {
     @ObservedObject var m: Model
     @AppStorage("address") private var address = ""
+    @Environment(\.colorScheme) private var scheme
+    var title: some View {
+        Text(m.t("Oi! Vamos conectar seu Moodle", "Hi! Let's connect your Moodle")).font(.system(size: 26, weight: .bold))
+    }
+    var subtitle: some View {
+        Text(m.t("Dois passos, e os arquivos das suas disciplinas passam a chegar sozinhos.", "Two steps, and your course files start arriving on their own.")).foregroundStyle(.secondary)
+    }
+    // Abertura com o no a direita e o texto na metade livre; sem a imagem, volta ao desenho antigo.
+    @ViewBuilder var header: some View {
+        // Sem a versao clara, a escura serve nos dois temas e o texto fica claro por cima dela.
+        let light = scheme == .dark ? nil : iconImage("welcome-light")
+        if let image = light ?? iconImage("welcome-dark") {
+            Color.clear.frame(height: 270)
+                .overlay { Image(nsImage: image).resizable().interpolation(.high).scaledToFill().accessibilityHidden(true) }
+                .clipped()
+                .overlay(alignment: .leading) {
+                    GeometryReader { g in
+                        VStack(alignment: .leading, spacing: 8) { title; subtitle }
+                            .padding(.leading, 24)
+                            .frame(width: g.size.width * 0.54, height: g.size.height, alignment: .leading)
+                            .environment(\.colorScheme, light == nil ? .dark : .light)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.primary.opacity(0.07)))
+                .frame(maxWidth: 640)
+        } else {
+            Art(name: "done", size: 170)
+            VStack(spacing: 6) { title; subtitle }.multilineTextAlignment(.center)
+        }
+    }
     var body: some View {
         VStack(spacing: 18) {
-            Art(name: "done", size: 170)
-            VStack(spacing: 6) {
-                Text(m.t("Oi! Vamos conectar seu Moodle", "Hi! Let's connect your Moodle")).font(.system(size: 26, weight: .bold))
-                Text(m.t("Dois passos, e os arquivos das suas disciplinas passam a chegar sozinhos.", "Two steps, and your course files start arriving on their own.")).foregroundStyle(.secondary)
-            }.multilineTextAlignment(.center)
+            header
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
                     IconTile(symbol: "1.circle.fill", color: copper)
