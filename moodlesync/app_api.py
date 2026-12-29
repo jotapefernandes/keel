@@ -58,6 +58,7 @@ def _write(cfg: Config, name: str, data) -> None:
     cfg.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     temp = cfg.state_dir / (name + ".tmp")
     temp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+    os.chmod(str(temp), 0o600)  # S10
     os.replace(str(temp), str(cfg.state_dir / name))
 
 
@@ -119,6 +120,7 @@ def courses(cfg: Config, _data) -> dict:
              "startdate": int(c.get("startdate") or 0),
              "category": tree._name(meta.get(int(c["id"]), {}).get("categoryname"))} for c in mine]
     _write(cfg, "courses.json", sorted(rows, key=lambda r: r["name"].casefold()))
+    cfg = _cfg()  # M4: nao desfaz ajustes feitos enquanto a lista era buscada
     if not known:  # primeira vez: marca todas as minhas
         cfg = dataclasses.replace(cfg, course_ids=tuple(r["id"] for r in rows), group=True)
         config.save(cfg)
@@ -152,6 +154,7 @@ def catalog(cfg: Config, _data) -> dict:
         time.sleep(0.2)
     _write(cfg, "catalog.json", sorted(rows, key=lambda r: (r["category"], r["name"])))
     listed = {r["id"] for r in rows}
+    cfg = _cfg()  # M4: a busca demora; vale o que foi marcado nesse meio tempo
     config.save(dataclasses.replace(cfg, extra_ids=tuple(i for i in cfg.extra_ids if i in listed)))
     return {"count": len(rows)}
 
@@ -193,6 +196,19 @@ def _move_root(cfg: Config, new: Path) -> None:
         shutil.move(str(cfg.root / name), str(new / name))
 
 
+def _forget_site(cfg: Config) -> None:
+    """Troca de Moodle: apaga o token antigo e guarda o banco de lado. Os arquivos baixados ficam."""
+    keychain.delete_token(cfg.base_url)
+    for name in ("courses.json", "catalog.json", "last.json", "passport.json"):
+        try:
+            (cfg.state_dir / name).unlink()
+        except FileNotFoundError:
+            pass
+    database = cfg.state_dir / "state.db"
+    if database.exists():
+        os.replace(str(database), str(cfg.state_dir / ("state-%d.db" % time.time())))
+
+
 def settings(cfg: Config, data: dict) -> dict:
     changes: dict = {}
     for key in ("language", "naming"):
@@ -229,12 +245,15 @@ def settings(cfg: Config, data: dict) -> dict:
                                                "choose a folder outside the current one"))
             _move_root(cfg, new)
             changes["root"] = new
+    if cfg.base_url and changes.get("base_url", cfg.base_url) != cfg.base_url:
+        _forget_site(cfg)  # M5/S20: outro Moodle, outros numeros de disciplina e outro token
+        changes.update(course_ids=(), extra_ids=(), semesters=())
     config.save(dataclasses.replace(cfg, **changes))
     return {}
 
 
 def run_update(_cfg_: Config, _data) -> dict:
-    return {"updated": update.check()}
+    return {"updated": update.check(), "managed": (update.MANAGED / ".git").is_dir()}
 
 
 def login_url(cfg: Config, _data) -> dict:

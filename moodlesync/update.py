@@ -36,7 +36,7 @@ def _signed(tag: str, signers: Path, source: Path, run) -> bool:
     return "\ntag %s\n" % tag in body.split("\n\n", 1)[0] + "\n"
 
 
-def check(source: Path = MANAGED, *, run=_run) -> str | None:
+def check(source: Path = MANAGED, *, run=_run, require_signature: bool = True) -> str | None:
     """Atualiza se houver versao nova; devolve o numero dela, ou None."""
     if not (source / ".git").is_dir():
         return None
@@ -54,6 +54,8 @@ def check(source: Path = MANAGED, *, run=_run) -> str | None:
     # a lista de chaves vem da versao JA instalada, nunca da que esta chegando
     signers = source / SIGNERS
     newer = sorted((t for t in tags if _version(t) > _version(installed)), key=_version, reverse=True)
+    if require_signature and not signers.is_file():
+        return None  # S19: sem a lista de chaves nada e aceito
     if signers.is_file():
         newer = [t for t in newer if _signed(t, signers, source, run)]
     if not newer:

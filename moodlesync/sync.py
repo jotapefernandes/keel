@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -556,6 +557,20 @@ def prune_empty(cfg: Config, store: Store) -> None:
                 parent = parent.parent
 
 
+SPARE = 500 * 1024 * 1024  # M6: folga que nunca e ocupada
+
+
+def _check_space(root: Path, needed: int) -> None:
+    folder = root
+    while not folder.exists():
+        folder = folder.parent
+    free = shutil.disk_usage(str(folder)).free
+    if needed and needed + SPARE > free:
+        raise MoodleError("nospace", tr("falta espaco: preciso de %d MB e ha %d MB livres",
+                                        "not enough space: need %d MB, %d MB free")
+                          % (needed // 1048576, free // 1048576))
+
+
 # ---------------------------------------------------------------- API publica
 
 def run(cfg: Config, client: Any, *, dry_run: bool = False, restore: bool = False,
@@ -637,6 +652,8 @@ def _run(cfg, client, store, dry_run, restore, moment, fixed_now, others, progre
         jobs.append(job)
 
     total = sum(n.filesize for job in jobs for n in job.todo)
+    if not dry_run:
+        _check_space(cfg.root, total)
     state = {"done": 0, "start": time.monotonic()}
     lock = threading.Lock()  # o progresso chega das threads de download
     state.update(position=0, name="", fresh=0, shown=0.0)

@@ -19,6 +19,8 @@ def default_state_dir() -> Path:
 
 def validate_base_url(url: str) -> str:
     url = url.strip().rstrip("/")
+    if any(c.isspace() or ord(c) < 32 or c == "\\" for c in url):  # S8
+        raise ValueError("a URL nao pode ter espacos, barras invertidas ou caracteres de controle")
     parts = urlsplit(url)
     host = parts.hostname
     if not host:

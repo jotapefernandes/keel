@@ -35,7 +35,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   </dict></array>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP"
+codesign --force --options runtime --sign - "$APP"
 mkdir -p "$HOME/Applications"
 rm -rf "$HOME/Applications/Keel.app"
 ditto "$APP" "$HOME/Applications/Keel.app"

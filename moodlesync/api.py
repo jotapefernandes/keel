@@ -19,6 +19,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 from .config import validate_base_url
 from .models import AuthError, MoodleError, ServiceUnavailable
 
+MAX_REPLY = 64 * 1024 * 1024
 AUTH_CODES = {"invalidtoken", "invalidlogin"}
 UNAVAILABLE_CODES = {"enablewsdescription", "servicenotavailable", "sitemaintenance"}
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -112,7 +113,9 @@ def post_json(opener, url: str, fields: list, timeout: float, secret: str = "") 
     status = 200
     try:
         with opener.open(request, timeout=timeout) as resp:
-            body = resp.read()
+            body = resp.read(MAX_REPLY + 1)
+            if len(body) > MAX_REPLY:  # S9: resposta sem fim nao enche a memoria
+                raise ServiceUnavailable("invalidresponse", "resposta grande demais do servidor")
     except urllib.error.HTTPError as exc:
         status = exc.code
         try:

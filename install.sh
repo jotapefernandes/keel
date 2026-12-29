@@ -19,7 +19,16 @@ else
   git clone --quiet "$REPO" "$SRC"
 fi
 TAG="$(git -C "$SRC" tag --list 'v*' --sort=-v:refname | head -n 1)"
-[ -n "$TAG" ] && git -C "$SRC" checkout --quiet "$TAG"
+if [ -z "$TAG" ]; then echo "Nenhuma versao publicada: nada instalado."; exit 1; fi
+# S18: so compila versao assinada com a chave do projeto
+SIGNERS="$(mktemp)"
+printf '%s\n' "keel-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0zdfxouZuiD+sM2uVss2MKw5h2dmd1UDVONcg4cVlO keel-release" > "$SIGNERS"
+if ! git -C "$SRC" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$SIGNERS" verify-tag "refs/tags/$TAG" >/dev/null 2>&1 \
+   || ! git -C "$SRC" cat-file tag "refs/tags/$TAG" | grep -qx "tag $TAG"; then
+  rm -f "$SIGNERS"; echo "A assinatura da versao $TAG nao confere: nada instalado."; exit 1
+fi
+rm -f "$SIGNERS"
+git -C "$SRC" checkout --quiet "refs/tags/$TAG"
 bash "$SRC/app/build.sh"
 [ -n "${KEEL_NO_OPEN:-}" ] || open "$HOME/Applications/Keel.app"
 }

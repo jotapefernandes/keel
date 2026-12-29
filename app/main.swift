@@ -8,7 +8,7 @@ import AuthenticationServices
 
 struct Course: Decodable, Identifiable {
     let id: Int; let name: String; let semester: String?; let custom: Bool?
-    let selected: Bool; let dir: String; let files: Int?; let category: String?; let mb: Double?
+    var selected: Bool; let dir: String; let files: Int?; let category: String?; let mb: Double?
 }
 struct News: Decodable, Identifiable {
     let id: Int; let kind: String; let course: String; let title: String; let path: String; let at: String
@@ -41,14 +41,9 @@ enum Page: String, CaseIterable, Identifiable {
     }
 }
 
-let stateDir = FileManager.default.homeDirectoryForCurrentUser
-    .appendingPathComponent("Library/Application Support/moodle-sync")
-let iconsDir = stateDir.appendingPathComponent("icons")
-
-// icone do usuario, se houver; senao o que vem no app
+// icones que vao dentro do app
 func iconImage(_ name: String) -> NSImage? {
-    NSImage(contentsOf: iconsDir.appendingPathComponent(name + ".png"))
-        ?? Bundle.main.url(forResource: name, withExtension: "png").flatMap { NSImage(contentsOf: $0) }
+    Bundle.main.url(forResource: name, withExtension: "png").flatMap { NSImage(contentsOf: $0) }
 }
 
 final class AuthAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
@@ -62,13 +57,18 @@ final class AuthAnchor: NSObject, ASWebAuthenticationPresentationContextProvidin
 final class Model: ObservableObject {
     static let shared = Model()
     @Published var status = Status()
-    @Published var page: Page? = .home
+    @Published var page: Page? = .home { didSet { if oldValue != page { search = "" } } }
     @Published var busy = false
     @Published var busyText = ""
     @Published var progress: Double? = nil
     @Published var message = ""
     @Published var offline = false
-    @Published var unseen = 0
+    @Published var unseen = UserDefaults.standard.integer(forKey: "unseen") {
+        didSet {
+            UserDefaults.standard.set(unseen, forKey: "unseen")
+            NSApp?.dockTile.badgeLabel = unseen > 0 ? String(unseen) : nil
+        }
+    }
     @Published var search = ""
     @Published var renumberCourse: Course? = nil
     @Published var renumberMoves: [[String: String]] = []
@@ -85,16 +85,22 @@ final class Model: ObservableObject {
     private var timer: Timer?
     private var spinner: Timer?
     private var running: Process?
+    private let settingsQueue = DispatchQueue(label: "keel.settings")
+    private var pendingSettings = 0
+    private var browserLoginAt: Date?
+    @Published var notificationsOff = false
 
     func t(_ pt: String, _ en: String) -> String { language == "en" ? en : pt }
 
     // Executa o motor Python que vai dentro do app.
     private func engine(_ command: String, _ input: [String: Any] = [:],
                         progress: ((Reply) -> Void)? = nil, done: @escaping (Data, Reply) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async {
+        let queue = command == "settings" ? settingsQueue : DispatchQueue.global(qos: .userInitiated)
+        queue.async {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            task.arguments = ["-m", "moodlesync.app_api", command]
+            // -E e -s: ignora variaveis PYTHON* e pacotes do usuario, que poderiam injetar codigo
+            task.arguments = ["-B", "-E", "-s", "-m", "moodlesync.app_api", command]
             task.currentDirectoryURL = Bundle.main.resourceURL!.appendingPathComponent("engine")
             var env = ProcessInfo.processInfo.environment
             env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -143,14 +149,22 @@ final class Model: ObservableObject {
         updater = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { _ in self.checkUpdate() }
     }
 
+    var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
+
     // so atualiza parado; so vale para a copia instalada pelo install.sh
-    func checkUpdate() {
-        guard autoUpdate, !busy else { return }
+    func checkUpdate(manual: Bool = false) {
+        guard manual || autoUpdate, !busy else { return }
         busy = true; busyText = t("Procurando atualização", "Checking for updates")
-        engine("update") { data, _ in
+        engine("update") { data, r in
             self.busy = false
-            struct Out: Decodable { var updated: String? }
-            guard (try? JSONDecoder().decode(Out.self, from: data))?.updated != nil else { return }
+            struct Out: Decodable { var updated: String?; var managed: Bool? }
+            let out = try? JSONDecoder().decode(Out.self, from: data)
+            if manual && out?.updated == nil {
+                if r.ok != true { self.fail(r) }
+                else if out?.managed == false { self.message = self.t("Esta cópia não foi instalada pelo GitHub.", "This copy was not installed from GitHub.") }
+                else { self.message = self.t("Você já tem a versão mais nova.", "You already have the latest version.") }
+            }
+            guard out?.updated != nil else { return }
             let relaunch = Process()
             relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
             relaunch.arguments = ["-c", "sleep 2; open \"$0\"", Bundle.main.bundlePath]
@@ -171,6 +185,7 @@ final class Model: ObservableObject {
             self.loaded = true
             if r.ok == true, let s = try? JSONDecoder().decode(Status.self, from: data) {
                 self.status = s
+                if self.page == .others, s.othersEnabled != true { self.page = .home }
                 self.language = s.language
                 UserDefaults.standard.set(s.language, forKey: "language")
             } else { self.fail(r) }
@@ -220,16 +235,22 @@ final class Model: ObservableObject {
     func refreshCatalog() { job(t("Procurando disciplinas abertas", "Looking for open courses"), "catalog") { _ in } }
 
     func set(_ input: [String: Any]) {
+        pendingSettings += 1
         engine("settings", input) { _, r in
+            self.pendingSettings -= 1
             if r.ok != true { self.fail(r) }
-            self.reload()
+            if self.pendingSettings == 0 { self.reload() }
         }
     }
-    func select(_ course: Course, _ on: Bool, other: Bool) {
-        let list = other ? status.catalog : status.courses
-        var ids = Set(list.filter { $0.selected }.map { $0.id })
-        if on { ids.insert(course.id) } else { ids.remove(course.id) }
-        set([other ? "extra" : "selected": Array(ids)])
+    func select(_ course: Course, _ on: Bool, other: Bool) { select([course.id], on, other: other) }
+
+    // M2: tambem serve para "marcar todas" do que esta na busca
+    func select(_ ids: [Int], _ on: Bool, other: Bool) {
+        var list = other ? status.catalog : status.courses
+        let chosen = Set(ids)
+        for i in list.indices where chosen.contains(list[i].id) { list[i].selected = on }
+        if other { status.catalog = list } else { status.courses = list }
+        set([other ? "extra" : "selected": list.filter { $0.selected }.map { $0.id }])
     }
 
     private var authSession: ASWebAuthenticationSession?
@@ -256,11 +277,18 @@ final class Model: ObservableObject {
     func loginInBrowser() {
         engine("login-url") { _, r in
             if let s = r.url, let url = URL(string: s) {
+                self.browserLoginAt = Date()
                 NSWorkspace.shared.open(url)
                 self.message = self.t("No navegador, confirme \"Abrir\". Se der erro de visitante, entre no Moodle primeiro.",
                                       "In the browser, confirm \"Open\". If it says guest, sign in to Moodle first.")
             } else { self.fail(r) }
         }
+    }
+    // um endereco moodlesync:// vindo de fora so vale se voce acabou de pedir o login pelo navegador
+    func openedFromOutside(_ url: URL) {
+        guard let at = browserLoginAt, Date().timeIntervalSince(at) < 15 * 60 else { return }
+        browserLoginAt = nil
+        finishLogin(url)
     }
     func finishLogin(_ url: URL) {
         engine("login-finish", ["url": url.absoluteString]) { _, r in
@@ -293,19 +321,30 @@ final class Model: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url { set(["root": url.path]) }
     }
 
+    func reveal(_ path: String) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+
+    // so abre direto o que e documento ou midia; o resto e apenas mostrado no Finder
     func open(_ path: String) {
-        if !path.isEmpty, FileManager.default.fileExists(atPath: path) {
-            let url = URL(fileURLWithPath: path)
-            // o que pode executar codigo ou levar a outro lugar so e mostrado no Finder
-            let risky: Set<String> = ["app", "command", "tool", "terminal", "sh", "zsh", "bash", "py", "rb", "pl", "jar",
-                                      "pkg", "mpkg", "dmg", "scpt", "scptd", "applescript", "workflow", "action", "prefpane",
-                                      "mobileconfig", "fileloc", "inetloc", "html", "htm", "svg", "xhtml"]
-            let ours = url.lastPathComponent == "_INDEX.html"
-            if !ours && risky.contains(url.pathExtension.lowercased()) {
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            } else { NSWorkspace.shared.open(url) }
+        var folder: ObjCBool = false
+        guard !path.isEmpty, FileManager.default.fileExists(atPath: path, isDirectory: &folder) else {
+            message = t("Ainda não existe. Sincronize primeiro.", "Not there yet. Sync first."); return
+        }
+        let url = URL(fileURLWithPath: path)
+        let kind = url.pathExtension.lowercased()
+        let safe: Set<String> = ["pdf", "txt", "md", "csv", "tsv", "rtf", "doc", "docx", "ppt", "pptx", "xls", "xlsx",
+                                 "odt", "odp", "ods", "pages", "key", "numbers", "png", "jpg", "jpeg", "gif", "heic",
+                                 "webp", "tif", "tiff", "bmp", "mp3", "m4a", "wav", "mp4", "mov", "m4v", "srt", "vtt",
+                                 "epub", "ipynb"]
+        if folder.boolValue && !NSWorkspace.shared.isFilePackage(atPath: path) || safe.contains(kind)
+            || url.lastPathComponent == "_INDEX.html" {
+            NSWorkspace.shared.open(url)
+        } else if kind == "webloc", let data = try? Data(contentsOf: url),
+                  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                  let text = plist["URL"] as? String, let link = URL(string: text),
+                  ["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
+            NSWorkspace.shared.open(link)
         } else {
-            message = t("Ainda não existe. Sincronize primeiro.", "Not there yet. Sync first.")
+            reveal(path)
         }
     }
 
@@ -323,12 +362,13 @@ final class Model: ObservableObject {
     func schedule() {
         timer?.invalidate()
         guard interval > 0 else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-            let last = UserDefaults.standard.double(forKey: "lastAuto")
-            if !self.busy, self.status.loggedIn, Date().timeIntervalSince1970 - last >= Double(self.interval * 60) {
-                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastAuto")
-                self.sync()
-            }
+        timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in self.tick() }
+    }
+    func tick() {
+        let last = UserDefaults.standard.double(forKey: "lastAuto")
+        if interval > 0, !busy, status.loggedIn, Date().timeIntervalSince1970 - last >= Double(interval * 60) {
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastAuto")
+            sync()
         }
     }
 
@@ -345,11 +385,6 @@ final class Model: ObservableObject {
         if custom != nil { image.size = NSSize(width: 18, height: 18) }
         image.isTemplate = true
         return image
-    }
-    func applyDockIcon() {
-        if let icon = NSImage(contentsOf: iconsDir.appendingPathComponent("AppIcon.png")) {
-            NSApp.applicationIconImage = icon
-        }
     }
 }
 
@@ -448,7 +483,8 @@ struct HomeView: View {
             }
             }
             if !m.status.errors.isEmpty {
-                HStack { Text(m.t("Problemas na última vez", "Issues last time")).font(.headline); Info(m.t("O app tenta de novo na próxima sincronização.", "The app retries on the next sync.")) }
+                HStack { Text(m.t("Problemas na última vez", "Issues last time")).font(.headline); Info(m.t("O app tenta de novo na próxima sincronização.", "The app retries on the next sync."))
+                    Button(m.t("Copiar", "Copy")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(m.status.errors.joined(separator: "\n"), forType: .string) } }
                 ScrollView { VStack(alignment: .leading) { ForEach(m.status.errors, id: \.self) { Text("• " + $0).font(.callout) } }.frame(maxWidth: .infinity, alignment: .leading) }
             }
             if m.loaded && m.status.loggedIn && m.status.errors.isEmpty && !m.busy {
@@ -456,6 +492,7 @@ struct HomeView: View {
                 if m.offline {
                     Art(name: "offline", size: 160)
                     Text(m.t("Sem acesso ao Moodle. A VPN está ligada?", "Can't reach Moodle. Is the VPN on?")).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                    Button(m.t("Tentar de novo", "Try again")) { m.sync() }.frame(maxWidth: .infinity)
                 } else if !m.status.lastSync.isEmpty {
                     Art(name: "done", size: 160)
                 }
@@ -488,7 +525,11 @@ struct CourseRow: View {
             Spacer()
             if !other {
                 Menu {
-                    ForEach(semesters(), id: \.self) { s in Button(s) { m.set(["semester": [course.id, s]]); m.message = m.t("A pasta muda de lugar na próxima sincronização.", "The folder moves on the next sync.") } }
+                    ForEach(semesters(), id: \.self) { s in
+                        Button { m.set(["semester": [course.id, s]]); m.message = m.t("A pasta muda de lugar na próxima sincronização.", "The folder moves on the next sync.") } label: {
+                            if course.semester == s { Label(s, systemImage: "checkmark") } else { Text(s) }
+                        }
+                    }
                     Divider()
                     Button(m.t("Automático", "Automatic")) { m.set(["semester": [course.id, ""]]) }
                     Divider()
@@ -525,10 +566,11 @@ struct CoursesView: View {
             }
             HStack {
                 TextField(m.t("Buscar…", "Search…"), text: $m.search).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
+                if !other { Text("\(m.status.courses.filter { $0.selected }.count)/\(m.status.courses.count)").font(.callout).foregroundStyle(.secondary).help(m.t("Marcadas / total", "Checked / total")) }
                 Spacer()
                 Button(other ? m.t("Procurar de novo", "Search again") : m.t("Atualizar lista", "Refresh list")) { other ? m.refreshCatalog() : m.refreshCourses() }.disabled(m.busy)
-                Button(m.t("Marcar todas", "Check all")) { m.set([other ? "extra" : "selected": (other ? m.status.catalog : m.status.courses).map { $0.id }]) }
-                Button(m.t("Nenhuma", "None")) { m.set([other ? "extra" : "selected": [Int]()]) }
+                Button(m.t("Marcar todas", "Check all")) { m.select(list.map { $0.id }, true, other: other) }
+                Button(m.t("Nenhuma", "None")) { m.select(list.map { $0.id }, false, other: other) }
                 Button(m.t("Baixar marcadas", "Download checked")) { m.sync(others: other) }.buttonStyle(.borderedProminent).disabled(m.busy || !m.status.loggedIn)
             }
             if other {
@@ -573,6 +615,9 @@ struct NewsView: View {
                         Spacer()
                         if !n.path.isEmpty { Button(m.t("Abrir", "Open")) { m.open(n.path) } }
                     }
+                    .contextMenu {
+                        if !n.path.isEmpty { Button(m.t("Mostrar no Finder", "Show in Finder")) { m.reveal(n.path) } }
+                    }
                 }
             }
         }.onAppear { m.unseen = 0 }
@@ -584,6 +629,11 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading) {
             Title(text: m.t("Ajustes", "Settings"), info: m.t("Tudo é salvo na hora.", "Changes are saved immediately."))
+                .onAppear {
+                    UNUserNotificationCenter.current().getNotificationSettings { s in
+                        DispatchQueue.main.async { m.notificationsOff = s.authorizationStatus == .denied }
+                    }
+                }
             Form {
                 HStack {
                     Picker("Idioma / Language", selection: Binding(get: { m.language }, set: { m.language = $0; m.set(["language": $0]) })) {
@@ -634,13 +684,18 @@ struct SettingsView: View {
                 }
                 LabeledContent(m.t("Moodle", "Moodle"), value: m.status.url)
                 HStack {
-                    LabeledContent(m.t("Ícones personalizados", "Custom icons")) {
-                        Button(m.t("Abrir pasta de ícones", "Open icons folder")) {
-                            try? FileManager.default.createDirectory(at: iconsDir, withIntermediateDirectories: true)
-                            NSWorkspace.shared.open(iconsDir)
+                    LabeledContent(m.t("Versão", "Version")) {
+                        Text(m.version)
+                        Button(m.t("Procurar atualização", "Check for update")) { m.checkUpdate(manual: true) }.disabled(m.busy)
+                    }
+                }
+                if m.notificationsOff {
+                    HStack {
+                        Text(m.t("As notificações do Keel estão desligadas no macOS.", "Keel notifications are off in macOS.")).foregroundStyle(.secondary)
+                        Button(m.t("Abrir Ajustes do Sistema", "Open System Settings")) {
+                            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.notifications") { NSWorkspace.shared.open(u) }
                         }
                     }
-                    Info("AppIcon.png (1024×1024), menubar-idle.png, menubar-sync.png, menubar-new.png, menubar-error.png, menubar-offline.png (36×36). " + m.t("Reabra o app.", "Reopen the app."))
                 }
                 HStack {
                     Button(m.t("Baixar de novo o que apaguei", "Restore deleted files")) { m.sync(restore: true) }.disabled(m.busy)
@@ -739,22 +794,28 @@ struct MenuView: View {
         }
         Divider()
         Button(m.t("Abrir o app", "Open app")) { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+        Button(m.t("Ajustes…", "Settings…")) { m.page = .settings; openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
         Button(m.t("Encerrar", "Quit")) { NSApp.terminate(nil) }
     }
 }
 
 final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationWillTerminate(_ notification: Notification) { Model.shared.cancel() }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        signal(SIGPIPE, SIG_IGN)  // motor que sai antes de ler a entrada nao derruba o app
+        NSApp.dockTile.badgeLabel = Model.shared.unseen > 0 ? String(Model.shared.unseen) : nil
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { Model.shared.tick() }  // da tempo da rede voltar
+        }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
-        Model.shared.applyDockIcon()
         Model.shared.reload()
         Model.shared.schedule()
         Model.shared.startUpdates()
     }
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.scheme == "moodlesync" { Model.shared.finishLogin(url) }
+        for url in urls where url.scheme == "moodlesync" { Model.shared.openedFromOutside(url) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -774,6 +835,19 @@ struct MoodleSyncApp: App {
     @ObservedObject var m = Model.shared
     var body: some Scene {
         Window("Keel", id: "main") { MainView(m: m) }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button(m.t("Ajustes…", "Settings…")) { m.page = .settings }.keyboardShortcut(",")
+                }
+                CommandMenu(m.t("Disciplinas", "Courses")) {
+                    Button(m.t("Sincronizar agora", "Sync now")) { m.sync() }.keyboardShortcut("r").disabled(m.busy || !m.status.loggedIn)
+                    Button(m.t("Abrir pasta", "Open folder")) { m.open(m.status.root) }.keyboardShortcut("o")
+                    Divider()
+                    Button(m.t("Início", "Home")) { m.page = .home }.keyboardShortcut("1")
+                    Button(m.t("Minhas disciplinas", "My courses")) { m.page = .mine }.keyboardShortcut("2")
+                    Button(m.t("Novidades", "News")) { m.page = .news }.keyboardShortcut("3")
+                }
+            }
         MenuBarExtra(isInserted: $m.showMenuBar) { MenuView(m: m) } label: { Image(nsImage: m.menuImage) }
     }
 }

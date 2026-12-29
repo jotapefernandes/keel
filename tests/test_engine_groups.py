@@ -177,12 +177,13 @@ class Updates(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp)
-            self.assertIsNone(update.check(source, run=run))  # nao e um clone
+            self.assertIsNone(update.check(source, run=run, require_signature=False))  # nao e um clone
             (source / ".git").mkdir()
             (source / ".installed").write_text("1.2.0")
-            self.assertIsNone(update.check(source, run=run))
+            self.assertIsNone(update.check(source, run=run, require_signature=False))
             (source / ".installed").write_text("1.1.0")
-            self.assertEqual(update.check(source, run=run), "1.2.0")
+            self.assertIsNone(update.check(source, run=run))  # sem chaves, nada entra
+            self.assertEqual(update.check(source, run=run, require_signature=False), "1.2.0")
             self.assertIn(["bash", "app/build.sh"], calls)
 
     def test_empty_address_is_allowed_until_login(self):
