@@ -42,6 +42,17 @@ class Store:
         self.db.row_factory = sqlite3.Row
         if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
             self.db.executescript("BEGIN;" + SCHEMA + "COMMIT;")
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Bancos de versoes anteriores ganham as colunas novas (as antigas continuam valendo)."""
+        if "author" not in {r[1] for r in self.db.execute("PRAGMA table_info(items)")}:
+            try:
+                self.db.execute("ALTER TABLE items ADD COLUMN author TEXT")
+                self.db.commit()
+            except sqlite3.OperationalError as error:  # outro processo acabou de criar
+                if "duplicate column" not in str(error):
+                    raise
 
     @classmethod
     def snapshot(cls, db_path: Path) -> Store:
@@ -53,6 +64,7 @@ class Store:
             try:
                 if source.execute("PRAGMA user_version").fetchone()[0]:
                     source.backup(store.db)
+                    store._migrate()
             finally:
                 source.close()
         return store
@@ -79,6 +91,12 @@ class Store:
             " status, first_seen, last_seen, remote_parent FROM items WHERE course_id=?"
             " ORDER BY remote_pos, number, suffix, key", (course_id,))
         return [ItemRow(*tuple(r)) for r in rows]
+
+    def files(self, course_id: int) -> list:
+        """Arquivos e links baixados, na ordem de estudo."""
+        return self.db.execute(
+            "SELECT key, title, relpath, author, first_seen FROM items WHERE course_id=?"
+            " AND kind IN ('file','link') AND relpath IS NOT NULL ORDER BY remote_pos, key", (course_id,)).fetchall()
 
     def records(self, course_id: int) -> dict[str, dict]:
         rows = self.db.execute("SELECT * FROM items WHERE course_id=?", (course_id,))

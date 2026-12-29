@@ -25,6 +25,7 @@ class Node:
     url: str | None = None
     restricted: bool = False
     disk: str | None = None  # nome no disco, se diferente do nome original
+    author: str = ""  # quem enviou o arquivo, segundo o Moodle
 
 
 _TAG = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
@@ -114,6 +115,12 @@ def _embedded(fragment, base_url: str, owner: str, cmid) -> list:
 
 
 def _leaf(content: dict, key: str, title: str, cmid: int, base_url: str) -> Node:
+    node = _leaf_node(content, key, title, cmid, base_url)
+    node.author = _name(content.get("author"))[:100]
+    return node
+
+
+def _leaf_node(content: dict, key: str, title: str, cmid: int, base_url: str) -> Node:
     fileurl = content.get("fileurl")
     name = content.get("filename") or title
     modified = int(content.get("timemodified") or 0)

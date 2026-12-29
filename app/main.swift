@@ -17,6 +17,14 @@ struct Course: Decodable, Identifiable {
         return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains($0) }
     }
 }
+struct FileItem: Decodable, Identifiable {
+    let id: String; let name: String; let courseId: Int; let course: String; let author: String; let path: String; let at: String
+
+    func matches(_ query: String) -> Bool {
+        let text = [name, course, author].joined(separator: " ")
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains($0) }
+    }
+}
 struct News: Decodable, Identifiable {
     let id: Int; let kind: String; let course: String; let title: String; let path: String; let at: String
 }
@@ -35,7 +43,7 @@ struct Reply: Decodable {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case home, mine, others, news, settings
+    case home, mine, others, files, news, settings
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -43,6 +51,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .mine: return "graduationcap"
         case .others: return "globe.europe.africa"
         case .news: return "bell"
+        case .files: return "doc.on.doc"
         case .settings: return "gearshape"
         }
     }
@@ -86,6 +95,9 @@ final class Model: ObservableObject {
         }
     }
     @Published var search = ""
+    @Published var files: [FileItem]? = nil
+    @Published var fileTeacher: String? = nil
+    @Published var fileCourse: Int? = nil
     @Published var renumberCourse: Course? = nil
     @Published var renumberMoves: [[String: String]] = []
     @Published var loaded = false
@@ -196,7 +208,20 @@ final class Model: ObservableObject {
         if r.code == "auth" || r.code == "invalidtoken" { status.loggedIn = false; page = .home }
     }
 
+    func loadFiles() {
+        engine("files") { data, r in
+            struct Out: Decodable { let files: [FileItem] }
+            if r.ok == true, let out = try? JSONDecoder().decode(Out.self, from: data) {
+                self.files = out.files
+                if !out.files.contains(where: { $0.author == self.fileTeacher }) { self.fileTeacher = nil }
+                if !out.files.contains(where: { $0.courseId == self.fileCourse }) { self.fileCourse = nil }
+            } else { self.files = self.files ?? []; self.fail(r) }
+        }
+    }
+    func showFiles(course: Int) { page = .files; fileTeacher = nil; fileCourse = course }
+
     func reload(then: (() -> Void)? = nil) {
+        if files != nil { loadFiles() }
         engine("status") { data, r in
             self.loaded = true
             if r.ok == true, let s = try? JSONDecoder().decode(Status.self, from: data) {
@@ -755,6 +780,9 @@ struct CourseRow: View {
                 if let teachers = course.teachers, !teachers.isEmpty { teacherLine(teachers) }
             }.opacity(course.selected ? 1 : 0.65)
             Spacer(minLength: 8)
+            Button { m.showFiles(course: course.id) } label: { Image(systemName: "doc.on.doc.fill") }
+                .buttonStyle(.borderless).disabled(course.dir.isEmpty).accessibilityLabel(m.t("Ver arquivos", "Show files"))
+                .help(m.t("Ver os arquivos desta disciplina", "Show this course's files"))
             Button { m.open(course.dir) } label: { Image(systemName: "folder.fill") }.accessibilityLabel(m.t("Abrir pasta", "Open folder"))
                 .buttonStyle(.borderless).disabled(course.dir.isEmpty)
                 .help(course.dir.isEmpty ? m.t("Sem arquivos baixados, por isso não há pasta", "No downloaded files, so there is no folder") : m.t("Abrir pasta", "Open folder"))
@@ -873,6 +901,103 @@ struct CoursesView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Arquivos
+
+struct FileRow: View {
+    @ObservedObject var m: Model
+    let item: FileItem
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { m.open(item.path) } label: {
+                HStack(spacing: 12) {
+                    IconTile(symbol: newsSymbol(News(id: 0, kind: "new", course: "", title: "", path: item.path, at: "")), color: copper, size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Text(splitName(item.course).0 + " · " + localDate(item.at)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if !item.author.isEmpty {
+                Button { m.fileTeacher = m.fileTeacher == item.author ? nil : item.author } label: {
+                    Label(item.author, systemImage: "person.fill").font(.caption.weight(.medium)).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .foregroundStyle(m.fileTeacher == item.author ? copper : Color.secondary)
+                        .background((m.fileTeacher == item.author ? copper : Color.primary).opacity(m.fileTeacher == item.author ? 0.15 : 0.06), in: Capsule())
+                }.buttonStyle(.plain).help(m.t("Só os enviados por \(item.author)", "Only files sent by \(item.author)"))
+            }
+        }
+        .card(padding: 10)
+        .onDrag { NSItemProvider(contentsOf: URL(fileURLWithPath: item.path)) ?? NSItemProvider() }
+        .contextMenu { Button(m.t("Mostrar no Finder", "Show in Finder")) { m.reveal(item.path) } }
+    }
+}
+
+struct FilesView: View {
+    @ObservedObject var m: Model
+    var all: [FileItem] { m.files ?? [] }
+    var list: [FileItem] {
+        all.filter { (m.fileCourse == nil || $0.courseId == m.fileCourse) && (m.fileTeacher == nil || $0.author == m.fileTeacher) && $0.matches(m.search) }
+    }
+    // cada filtro so oferece o que existe dentro do outro
+    var teachers: [(String, Int)] {
+        let inside = all.filter { !$0.author.isEmpty && (m.fileCourse == nil || $0.courseId == m.fileCourse) }
+        return Dictionary(grouping: inside, by: { $0.author }).map { ($0.key, $0.value.count) }.sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }
+    }
+    var courses: [(Int, String)] {
+        let inside = all.filter { m.fileTeacher == nil || $0.author == m.fileTeacher }
+        return Dictionary(grouping: inside, by: { $0.courseId }).map { ($0.key, splitName($0.value[0].course).0) }.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending }
+    }
+    var groups: [(Int, [FileItem])] {
+        var order: [Int] = []
+        var found: [Int: [FileItem]] = [:]
+        for f in list { if found[f.courseId] == nil { order.append(f.courseId) }; found[f.courseId, default: []].append(f) }
+        return order.map { ($0, found[$0] ?? []) }
+    }
+    var filtered: Bool { m.fileCourse != nil || m.fileTeacher != nil || !m.search.isEmpty }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                PageHeader(title: m.t("Arquivos", "Files"),
+                           subtitle: filtered ? m.t("\(list.count) de \(all.count) arquivos", "\(list.count) of \(all.count) files") : m.t("\(all.count) arquivos no seu Mac", "\(all.count) files on your Mac"))
+                HStack(spacing: 8) {
+                    SearchField(prompt: m.t("Buscar arquivos…", "Search files…"), text: $m.search).frame(maxWidth: 240)
+                    Picker(m.t("Professor", "Teacher"), selection: $m.fileTeacher) {
+                        Text(m.t("Todos os professores", "All teachers")).tag(String?.none)
+                        ForEach(teachers, id: \.0) { Text("\($0.0) (\($0.1))").tag(String?.some($0.0)) }
+                    }.labelsHidden().frame(maxWidth: 200).disabled(teachers.isEmpty)
+                    Picker(m.t("Disciplina", "Course"), selection: $m.fileCourse) {
+                        Text(m.t("Todas as disciplinas", "All courses")).tag(Int?.none)
+                        ForEach(courses, id: \.0) { Text($0.1).tag(Int?.some($0.0)) }
+                    }.labelsHidden().frame(maxWidth: 200)
+                    Spacer(minLength: 0)
+                    if filtered { Button(m.t("Limpar", "Clear")) { m.search = ""; m.fileTeacher = nil; m.fileCourse = nil } }
+                }
+                if !all.isEmpty && !all.contains(where: { !$0.author.isEmpty }) {
+                    Text(m.t("Sincronize uma vez para ver quem enviou cada arquivo. Se continuar vazio, o Moodle não informa.",
+                             "Sync once to see who sent each file. If it stays empty, Moodle does not say."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding([.horizontal, .top], 24)
+            if m.files == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if list.isEmpty {
+                Empty(art: "calm", title: m.t("Nada por aqui", "Nothing here"),
+                      text: all.isEmpty ? m.t("Sincronize para baixar os arquivos.", "Sync to download the files.") : m.t("Nenhum arquivo com esses filtros.", "No file with these filters."))
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(groups, id: \.0) { group in
+                            Text(splitName(group.1[0].course).0.uppercased() + " · \(group.1.count)").font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.top, 10)
+                            ForEach(group.1) { FileRow(m: m, item: $0) }
+                        }
+                    }.padding([.horizontal, .bottom], 24)
+                }
+            }
+        }.onAppear { m.loadFiles() }
     }
 }
 
@@ -1002,10 +1127,11 @@ struct MainView: View {
         case .mine: return m.t("Minhas disciplinas", "My courses")
         case .others: return m.t("Outras disciplinas", "Other courses")
         case .news: return m.t("Novidades", "News")
+        case .files: return m.t("Arquivos", "Files")
         case .settings: return m.t("Ajustes", "Settings")
         }
     }
-    func color(_ p: Page) -> Color { [Page.home: copper, .mine: indigo, .others: teal, .news: rose, .settings: gold][p] ?? copper }
+    func color(_ p: Page) -> Color { [Page.home: copper, .mine: indigo, .others: teal, .files: leaf, .news: rose, .settings: gold][p] ?? copper }
     var connection: (String, Color) {
         if m.busy { return (m.t("Trabalhando…", "Working…"), teal) }
         if m.offline { return (m.t("Sem conexão", "Offline"), gold) }
@@ -1055,6 +1181,7 @@ struct MainView: View {
                 case .mine: CoursesView(m: m, other: false)
                 case .others: CoursesView(m: m, other: true)
                 case .news: NewsView(m: m)
+                case .files: FilesView(m: m)
                 case .settings: SettingsView(m: m)
                 }
             }
@@ -1367,6 +1494,7 @@ struct MoodleSyncApp: App {
                     Button(m.t("Início", "Home")) { m.page = .home }.keyboardShortcut("1")
                     Button(m.t("Minhas disciplinas", "My courses")) { m.page = .mine }.keyboardShortcut("2")
                     Button(m.t("Novidades", "News")) { m.page = .news }.keyboardShortcut("3")
+                    Button(m.t("Arquivos", "Files")) { m.page = .files }.keyboardShortcut("4")
                 }
             }
         MenuBarExtra(isInserted: $m.showMenuBar) { MenuView(m: m) } label: { Image(nsImage: m.menuImage) }

@@ -57,6 +57,11 @@ def sanitize(name: str, limit: int = NAME_BYTES) -> str:
     return name or "sem nome"
 
 
+def plain_name(name: str) -> str:
+    """Nome do arquivo sem o numero de ordem."""
+    return _PREFIX.sub("", name, count=1)
+
+
 def _fold(relpath: str) -> str:
     return unicodedata.normalize("NFC", relpath).casefold()
 
@@ -291,6 +296,8 @@ class _CourseSync:
             self.seen.add(child.key)
             record.update(course_id=self.course_id, title=child.title, cmid=child.cmid, kind=child.kind,
                           remote_pos=self.pos, remote_parent=parent_key, last_seen=self.now)
+            if child.author:  # vale tambem para o que ja estava baixado
+                record["author"] = child.author
             if not record["relpath"] and record["number"] == 0:
                 record["parent_key"] = parent_key
 

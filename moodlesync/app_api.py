@@ -139,6 +139,25 @@ def status(cfg: Config, _data) -> dict:
     }
 
 
+def files(cfg: Config, _data) -> dict:
+    """Arquivos que estao no disco, com a disciplina e quem enviou."""
+    rows = []
+    database = cfg.state_dir / "state.db"
+    if database.exists():
+        with Store.snapshot(database) as store:
+            for course in sorted(store.courses(), key=lambda c: c.fullname.casefold()):
+                if not cfg.others_enabled and course.id in cfg.extra_ids:
+                    continue
+                for item in store.files(course.id):
+                    path = cfg.root / item["relpath"]
+                    if not os.path.lexists(str(path)):
+                        continue
+                    rows.append({"id": item["key"], "name": _shown(sync.plain_name(path.name)),
+                                 "courseId": course.id, "course": _shown(course.fullname),
+                                 "author": _shown(item["author"]), "path": str(path), "at": item["first_seen"]})
+    return {"files": rows}
+
+
 def courses(cfg: Config, _data) -> dict:
     """Atualiza a lista de disciplinas em que o usuario esta matriculado."""
     client = _client(cfg)
@@ -326,7 +345,7 @@ def renumber(cfg: Config, data: dict) -> dict:
 
 
 COMMANDS = {
-    "status": status, "courses": courses, "catalog": catalog, "sync": run_sync,
+    "status": status, "files": files, "courses": courses, "catalog": catalog, "sync": run_sync,
     "settings": settings, "login-url": login_url, "login-finish": login_finish,
     "logout": logout, "renumber": renumber, "update": run_update,
 }
