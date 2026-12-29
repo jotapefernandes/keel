@@ -208,6 +208,79 @@ def catalog(cfg: Config, _data) -> dict:
     return {"count": len(rows)}
 
 
+SEARCH_PAGE = 15  # cada resultado custa ate 3 pedidos ao Moodle
+
+
+def _yes(value) -> bool:
+    return value in (True, 1, "1", "true")
+
+
+def _self_enrol(client, course: dict) -> tuple:
+    """(situacao, motivo). So diz que da para entrar quando o Moodle confirma."""
+    methods = course.get("enrollmentmethods") or []
+    course_id = int(course["id"])
+    try:
+        if "self" in methods:
+            ways, reason = set(), ""
+            for method in client.enrolment_methods(course_id):
+                if method.get("type") != "self":
+                    continue
+                info = client.self_enrol_info(method["id"]) if _yes(method.get("status")) else method
+                if _yes(info.get("status")):
+                    ways.add("key" if info.get("enrolpassword") else "open")
+                elif isinstance(info.get("status"), str) and info["status"] not in ("0", "false"):
+                    reason = reason or _shown(tree._name(info["status"]))[:200]
+            if ways:
+                return ("open" if "open" in ways else "key"), ""
+            return "closed", reason
+        if "guest" in methods and client.guest_open(course_id):
+            return "guest", ""
+    except (AuthError, ServiceUnavailable):
+        raise
+    except MoodleError:
+        return "unknown", ""
+    return "no", ""
+
+
+def _enrolled_ids(client) -> set:
+    return {int(c["id"]) for c in client.courses(client.site_info()["userid"])}
+
+
+def search(cfg: Config, data: dict) -> dict:
+    """Procura no catalogo do Moodle e diz se da para se matricular sozinho. So le."""
+    query = str(data.get("query") or "").strip()[:100]
+    if len(query) < 2:
+        raise MoodleError("short", tr("digite pelo menos 2 letras", "type at least 2 letters"))
+    page = max(0, int(data.get("page") or 0))
+    client = _client(cfg)
+    mine = _enrolled_ids(client)
+    try:
+        found = client.search_courses(query, page, SEARCH_PAGE)
+    except MoodleError as error:
+        if error.code != "accessexception":
+            raise
+        raise MoodleError("nosearch", tr("o seu Moodle não deixa o app buscar disciplinas",
+                                         "your Moodle does not let the app search courses"))
+    rows = []
+    for course in found.get("courses", []):
+        course_id = int(course["id"])
+        enrol, reason = ("enrolled", "") if course_id in mine else _self_enrol(client, course)
+        summary = " ".join("".join(tree._parse(course.get("summary")).text).split())
+        rows.append({"id": course_id, "name": _shown(tree._name(course.get("fullname")) or str(course_id)),
+                     "category": _shown(tree._name(course.get("categoryname"))),
+                     "teachers": [_shown(n) for n in _teachers(course)], "summary": _shown(summary)[:300],
+                     "enrol": enrol, "reason": reason,
+                     "url": "%s/enrol/index.php?id=%d" % (cfg.base_url, course_id)})
+    return {"courses": rows, "total": int(found.get("total") or len(rows)), "page": page,
+            "more": (page + 1) * SEARCH_PAGE < int(found.get("total") or 0)}
+
+
+def enrol_check(cfg: Config, data: dict) -> dict:
+    """Depois de o usuario voltar do navegador: a matricula saiu?"""
+    course_id = int(data["course"])
+    return {"course": course_id, "enrolled": course_id in _enrolled_ids(_client(cfg))}
+
+
 def _run_sync(cfg: Config, others: bool, restore: bool = False) -> dict:
     result = sync.run(
         cfg, _client(cfg), others=others, restore=restore,
@@ -345,7 +418,7 @@ def renumber(cfg: Config, data: dict) -> dict:
 
 
 COMMANDS = {
-    "status": status, "files": files, "courses": courses, "catalog": catalog, "sync": run_sync,
+    "status": status, "files": files, "search": search, "enrol-check": enrol_check, "courses": courses, "catalog": catalog, "sync": run_sync,
     "settings": settings, "login-url": login_url, "login-finish": login_finish,
     "logout": logout, "renumber": renumber, "update": run_update,
 }

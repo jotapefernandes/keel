@@ -185,9 +185,19 @@ class MoodleClient:
         return self.call("core_course_get_courses_by_field", field="ids",
                          value=",".join(str(i) for i in ids))["courses"]
 
+    def search_courses(self, query: str, page: int, per_page: int) -> dict:
+        return self.call("core_course_search_courses", criterianame="search",
+                         criteriavalue=query, page=page, perpage=per_page)
+
+    def enrolment_methods(self, course_id: int) -> list[dict]:
+        return self.call("core_enrol_get_course_enrolment_methods", courseid=course_id)
+
+    def self_enrol_info(self, instance_id: int) -> dict:
+        return self.call("enrol_self_get_instance_info", instanceid=instance_id)
+
     def guest_open(self, course_id: int) -> bool:
         """True so se a disciplina aceita visitante SEM senha."""
-        methods = self.call("core_enrol_get_course_enrolment_methods", courseid=course_id)
+        methods = self.enrolment_methods(course_id)
         guest = next((m for m in methods if m.get("type") == "guest"), None)
         if guest is None:
             return False
