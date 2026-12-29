@@ -56,6 +56,7 @@ def load(state_dir: Path) -> Config:
         group=bool(data.get("group", False)),
         extra_ids=tuple(int(i) for i in data.get("extra_ids", ())),
         semesters=tuple((int(i), str(v)) for i, v in data.get("semesters", ())),
+        closed=tuple((int(i), bool(v)) for i, v in data.get("closed", ())),
         term_start=str(data.get("term_start", "")),
         # sem a chave (versao anterior): liga so para quem ja tinha escolhido alguma
         others_enabled=bool(data.get("others_enabled", bool(data.get("extra_ids")))),
@@ -77,6 +78,7 @@ def save(cfg: Config) -> None:
         "group": cfg.group,
         "extra_ids": list(cfg.extra_ids),
         "semesters": [list(p) for p in cfg.semesters],
+        "closed": [list(p) for p in cfg.closed],
         "term_start": cfg.term_start,
         "others_enabled": cfg.others_enabled,
     }

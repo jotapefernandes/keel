@@ -206,9 +206,11 @@ def status(cfg: Config, _data) -> dict:
         courses.append(dict(
             id=c["id"], name=_shown(c["name"]), semester=label, custom=c["id"] in overrides,
             teachers=_teacher_names(c), selected=c["id"] in cfg.course_ids, **stored.get(c["id"], {"dir": "", "files": 0})))
-    state = agenda.states(agenda.load(cfg.state_dir), mine)
+    marked = dict(cfg.closed)
+    state = agenda.states(agenda.load(cfg.state_dir), mine, marked=marked)
+    aside = agenda.set_aside({row["id"]: row["semester"] for row in courses}, state, marked)
     for row in courses:
-        row["state"] = state.get(row["id"], "")
+        row.update(state=state.get(row["id"], ""), marked=row["id"] in marked, aside=row["id"] in aside)
     catalog = [dict(c, teachers=_teacher_names(c), selected=c["id"] in cfg.extra_ids, **stored.get(c["id"], {"dir": ""}))
                for c in _read(cfg, "catalog.json")]
     last = _read(cfg, "last.json") or {}
@@ -464,6 +466,13 @@ def settings(cfg: Config, data: dict) -> dict:
         if label:
             chosen[course_id] = label
         changes["semesters"] = tuple(sorted(chosen.items()))
+    if "closed" in data:
+        marked = dict(cfg.closed)
+        course_id, value = int(data["closed"][0]), str(data["closed"][1])
+        marked.pop(course_id, None)
+        if value in ("yes", "no"):
+            marked[course_id] = value == "yes"
+        changes["closed"] = tuple(sorted(marked.items()))
     if "term_start" in data:
         value = str(data["term_start"])
         if value and not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", value):
@@ -482,7 +491,7 @@ def settings(cfg: Config, data: dict) -> dict:
             changes["root"] = new
     if cfg.base_url and changes.get("base_url", cfg.base_url) != cfg.base_url:
         _forget_site(cfg)  # M5/S20: outro Moodle, outros numeros de disciplina e outro token
-        changes.update(course_ids=(), extra_ids=(), semesters=())
+        changes.update(course_ids=(), extra_ids=(), semesters=(), closed=())
     config.save(dataclasses.replace(cfg, **changes))
     return {}
 

@@ -15,7 +15,8 @@ struct Course: Decodable, Identifiable {
     let id: Int; let name: String; let semester: String?; let custom: Bool?
     var selected: Bool; let dir: String; let files: Int?; let category: String?; let mb: Double?
     var teachers: [String]? = nil
-    var state: String? = nil  // "ongoing" | "finished", pelo calendario
+    var state: String? = nil  // "ongoing" | "finished", pelo calendario ou marcado a mao
+    var marked: Bool? = nil; var aside: Bool? = nil  // marcada a mao; vai para Finalizadas
 
     // cada palavra pode estar no nome, no codigo ou no professor, em qualquer ordem e sem acento
     func matches(_ query: String) -> Bool {
@@ -1140,7 +1141,8 @@ struct CourseRow: View {
             Monogram(id: course.id, name: title).saturation(course.selected ? 1 : 0)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).fontWeight(.semibold).lineLimit(2)
-                let schedule = other || !m.agendaOn ? "" : course.state == "finished" ? m.t("aulas encerradas", "classes over") : (course.state ?? "").isEmpty ? m.t("fora do calendário", "not in calendar") : ""
+                let schedule = other ? "" : course.marked == true ? (course.state == "finished" ? m.t("encerrada (marcada por você)", "finished (marked by you)") : m.t("em andamento (marcada por você)", "in progress (marked by you)"))
+                    : !m.agendaOn ? "" : course.state == "finished" ? m.t("aulas encerradas", "classes over") : (course.state ?? "").isEmpty ? m.t("fora do calendário", "not in calendar") : ""
                 Text([code, detail, schedule].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 if let teachers = course.teachers, !teachers.isEmpty { teacherLine(teachers) }
             }.opacity(course.selected ? 1 : 0.65)
@@ -1160,9 +1162,15 @@ struct CourseRow: View {
                         Divider()
                         Button(m.t("Automático", "Automatic")) { semester("") }
                     }
+                    Menu(m.t("Situação", "Status")) {
+                        Button { closed("yes") } label: { check(m.t("Encerrada", "Finished"), course.marked == true && course.state == "finished") }
+                        Button { closed("no") } label: { check(m.t("Em andamento", "In progress"), course.marked == true && course.state == "ongoing") }
+                        Divider()
+                        Button { closed("") } label: { check(m.t("Automático (pelo calendário)", "Automatic (from the calendar)"), course.marked != true) }
+                    }
                     Button(m.t("Renumerar arquivos…", "Renumber files…")) { m.previewRenumber(course) }
                 } label: { Image(systemName: "ellipsis") }.accessibilityLabel(m.t("Mais opções", "More options")).menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24)
-                    .help(m.t("Trocar semestre ou renumerar", "Change semester or renumber"))
+                    .help(m.t("Semestre, situação e numeração", "Semester, status and numbering"))
             }
             Toggle(course.name, isOn: Binding(get: { course.selected }, set: { m.select(course, $0, other: other) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
@@ -1194,6 +1202,13 @@ struct CourseRow: View {
             }
             if ordered.count > 3 { Text("+\(ordered.count - 3)").font(.caption).foregroundStyle(.tertiary).help(ordered.dropFirst(3).joined(separator: ", ")) }
         }
+    }
+    @ViewBuilder func check(_ text: String, _ on: Bool) -> some View {
+        if on { Label(text, systemImage: "checkmark") } else { Text(text) }
+    }
+    func closed(_ value: String) {
+        m.set(["closed": [course.id, value] as [Any]])
+        m.message = m.t("A pasta muda de lugar na próxima sincronização.", "The folder moves on the next sync.")
     }
     func semester(_ s: String) {
         m.set(["semester": [course.id, s]])
@@ -1321,10 +1336,10 @@ struct CoursesView: View {
                                 if now { Text(m.t("atual", "current")).font(.caption2.weight(.bold)).foregroundStyle(copper).padding(.horizontal, 7).padding(.vertical, 1).background(copper.opacity(0.14), in: Capsule()) }
                                 Text("\(group.1.count)").font(.caption).foregroundStyle(.tertiary)
                             }.padding(.top, 10)
-                            let done = group.1.filter { !other && $0.state == "finished" }
-                            if !done.isEmpty && group.1.contains(where: { $0.state == "ongoing" }) {
+                            let done = group.1.filter { !other && $0.aside == true }
+                            if !done.isEmpty {
                                 Text(m.t("Em andamento", "In progress")).font(.caption.weight(.semibold)).foregroundStyle(copper)
-                                ForEach(group.1.filter { $0.state != "finished" }) { CourseRow(m: m, course: $0, other: other) }
+                                ForEach(group.1.filter { $0.aside != true }) { CourseRow(m: m, course: $0, other: other) }
                                 Text(m.t("Finalizadas", "Finished")).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
                                 ForEach(done) { CourseRow(m: m, course: $0, other: other) }
                             } else {
@@ -1911,6 +1926,7 @@ func helpTopics(_ t: (String, String) -> String) -> [HelpTopic] {
         HelpTopic(id: "terms", symbol: "calendar.badge.clock", title: t("Semestres e disciplinas finalizadas", "Semesters and finished courses"), lines: [
             t("Em Minhas disciplinas, use Organizar por meus semestres e diga quando começou o seu 1º semestre. Cada um dura 6 meses.", "In My courses, use Organize by my semesters and pick when your 1st semester started. Each lasts 6 months."),
             t("Com o calendário ligado, o que já teve a última aula vai para a subpasta Finalizadas enquanto o semestre ainda tem aulas em outras. No fim do semestre, tudo volta a ficar junto.", "With the calendar connected, courses past their last class move to a Finished subfolder while others in that semester still have classes. When the semester ends, everything sits together again."),
+            t("Para marcar à mão: ⋯ na disciplina → Situação → Encerrada ou Em andamento. Sua marcação vale mais que o calendário; Automático volta a segui-lo.", "To mark it yourself: ⋯ on the course → Status → Finished or In progress. Your mark overrides the calendar; Automatic follows it again."),
             t("As pastas se movem na sincronização seguinte.", "Folders move on the next sync."),
         ], page: .mine),
         HelpTopic(id: "sync", symbol: "arrow.clockwise", title: t("Sincronizar", "Syncing"), lines: [

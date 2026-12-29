@@ -185,14 +185,21 @@ def by_course(data: dict, courses: list) -> dict:
     return out
 
 
-def states(data: dict, courses: list, now: datetime | None = None) -> dict:
-    """id -> 'ongoing' | 'finished'. Quem nao esta no calendario fica de fora."""
+def states(data: dict, courses: list, now: datetime | None = None, marked: dict | None = None) -> dict:
+    """id -> 'ongoing' | 'finished'. Quem nao esta no calendario nem foi marcado fica de fora."""
     now = now or datetime.now(timezone.utc)
-    return {course_id: "finished" if max(datetime.fromisoformat(e["end"]) for e in events) < now - GRACE
-            else "ongoing" for course_id, events in by_course(data, courses).items()}
+    out = {course_id: "finished" if max(datetime.fromisoformat(e["end"]) for e in events) < now - GRACE
+           else "ongoing" for course_id, events in by_course(data, courses).items()}
+    for course_id, closed in (marked or {}).items():
+        out[course_id] = "finished" if closed else "ongoing"
+    return out
 
 
-def set_aside(groups: dict, state: dict) -> set:
-    """Quem vai para 'Finalizadas': so enquanto o mesmo semestre ainda tem materia em andamento."""
+def set_aside(groups: dict, state: dict, marked: dict | None = None) -> set:
+    """Quem vai para 'Finalizadas': so enquanto o mesmo semestre ainda nao acabou."""
+    marked = marked or {}
     busy = {group for course_id, group in groups.items() if state.get(course_id) == "ongoing"}
-    return {i for i, group in groups.items() if group in busy and state.get(i) == "finished"}
+    # quem o aluno marcou a mao sai de lado mesmo sem calendario, se sobrar alguma nao encerrada
+    open_ = {group for course_id, group in groups.items() if state.get(course_id) != "finished"}
+    return {i for i, group in groups.items() if state.get(i) == "finished"
+            and (group in busy or (marked.get(i) and group in open_))}

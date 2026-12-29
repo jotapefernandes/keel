@@ -1,4 +1,5 @@
 """Calendario da escola: leitura, casamento com disciplinas e pasta de finalizadas."""
+import dataclasses
 import os
 import re
 import tempfile
@@ -7,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from moodlesync import agenda, api, app_api, layout, sync
+from moodlesync import agenda, api, app_api, config, layout, sync
 from moodlesync.models import Config
 
 from tests.fake_moodle import FakeMoodle
@@ -121,3 +122,29 @@ class Folders(unittest.TestCase):
             self.assertEqual(sync.run(cfg, client).downloaded, 0)
             self.assertFalse((term / layout.finished_folder()).exists())
             self.assertEqual(sorted(p.name for p in cfg.root.rglob("*") if p.is_file()), files)
+
+    def test_hand_marked_course_moves_without_calendar_and_beats_it(self):
+        with tempfile.TemporaryDirectory() as tmp, FakeMoodle() as fake:
+            tmp = Path(tmp)
+            fake.courses.append({"id": 102, "shortname": "DB", "fullname": "Databases"})
+            fake.contents[102] = []
+            fake.add_section(102, 1, "Intro")
+            fake.add_file(102, 1, 401, "sql.pdf", b"%PDF sql")
+            cfg = Config(fake.base_url, tmp / "root", tmp / "state", (101, 102), group=True)
+            client = api.MoodleClient(fake.base_url, fake.token)
+            client.courses_by_field = lambda ids=None: [{"id": i, "categoryname": "IT-M1-S1"} for i in (101, 102)]
+            sync.run(cfg, client)
+            term = cfg.root / layout.my_folder() / "M1 S1"
+            done = term / layout.finished_folder()
+            marked = dataclasses.replace(cfg, closed=((101, True),))
+            sync.run(marked, client)
+            self.assertEqual(len(list(done.iterdir())), 1)
+            sync.run(dataclasses.replace(cfg, closed=((101, True), (102, True))), client)
+            self.assertFalse(done.exists())  # tudo encerrado: fica junto
+            names = {c["id"]: agenda.subject(c["fullname"]) for c in fake.courses}
+            agenda.save(cfg.state_dir, {"events": [event(names[101] + " - a", -9), event(names[102] + " - b", 9)]})
+            sync.run(dataclasses.replace(cfg, closed=((101, False),)), client)
+            self.assertFalse(done.exists())  # "em andamento" vale mais que o calendario
+            config.save(marked)
+            self.assertEqual(config.load(cfg.state_dir).closed, ((101, True),))
+

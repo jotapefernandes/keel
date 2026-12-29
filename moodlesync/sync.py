@@ -65,7 +65,8 @@ def plain_name(name: str) -> str:
 def _finished(cfg, enrolled: dict, meta: dict, overrides: dict, seen: dict) -> set:
     """Disciplinas que o calendario da como encerradas, num semestre que ainda nao acabou."""
     data = agenda.load(cfg.state_dir)
-    if not data["events"]:
+    marked = dict(cfg.closed)
+    if not data["events"] and not marked:
         return set()
     try:
         saved = {c["id"]: c for c in json.loads((cfg.state_dir / "courses.json").read_text("utf-8"))}
@@ -77,7 +78,7 @@ def _finished(cfg, enrolled: dict, meta: dict, overrides: dict, seen: dict) -> s
         courses.append({"id": course_id, "name": tree._name(course.get("fullname"))})
         groups[course_id] = layout.semester_label(course, category, overrides, cfg.term_start,
                                                   seen.get(course_id, 0))
-    return agenda.set_aside(groups, agenda.states(data, courses))
+    return agenda.set_aside(groups, agenda.states(data, courses, marked=marked), marked)
 
 
 def _fold(relpath: str) -> str:
