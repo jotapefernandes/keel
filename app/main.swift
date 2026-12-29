@@ -3,6 +3,10 @@ import AppKit
 import UserNotifications
 import ServiceManagement
 import AuthenticationServices
+import NaturalLanguage
+#if canImport(Translation)
+import Translation
+#endif
 
 // MARK: - Modelos
 
@@ -13,16 +17,16 @@ struct Course: Decodable, Identifiable {
 
     // cada palavra pode estar no nome, no codigo ou no professor, em qualquer ordem e sem acento
     func matches(_ query: String) -> Bool {
-        let text = ([name] + (teachers ?? [])).joined(separator: " ")
-        return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains($0) }
+        let text = ([name, Cross.text(name)] + (teachers ?? [])).joined(separator: " ")
+        return Cross.match(query, in: text)
     }
 }
 struct FileItem: Decodable, Identifiable {
     let id: String; let name: String; let courseId: Int; let course: String; let author: String; let path: String; let at: String
 
     func matches(_ query: String) -> Bool {
-        let text = [name, course, author].joined(separator: " ")
-        return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains($0) }
+        let text = [name, course, Cross.text(course), author].joined(separator: " ")
+        return Cross.match(query, in: text)
     }
 }
 struct Found: Decodable, Identifiable {
@@ -31,8 +35,8 @@ struct Found: Decodable, Identifiable {
     var canJoin: Bool { enrol == "open" || enrol == "key" }
 
     func matches(_ query: String) -> Bool {
-        let text = ([name, category] + teachers).joined(separator: " ")
-        return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains($0) }
+        let text = ([name, Cross.text(name), category] + teachers).joined(separator: " ")
+        return Cross.match(query, in: text)
     }
 }
 struct News: Decodable, Identifiable {
@@ -81,8 +85,110 @@ final class AuthAnchor: NSObject, ASWebAuthenticationPresentationContextProvidin
 
 // MARK: - Estado do app
 
-final class Model: ObservableObject {
+// Busca cruzada: cada nome de disciplina ganha versoes em portugues, ingles e frances,
+// feitas pelo tradutor do proprio macOS (nada sai do Mac). A tela continua com o nome oficial.
+enum Cross {
+    static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Keel/traducoes.json")
+    // so na thread principal
+    static var saved: [String: [String]] = (try? JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: file))) ?? [:]
+
+    // o tradutor da uma versao so; estas sao as outras formas que alguem digitaria
+    static let synonyms = [
+        ["inteligência artificial", "artificial intelligence", "intelligence artificielle", "IA", "AI"],
+        ["aprendizado de máquina", "aprendizagem automática", "machine learning", "apprentissage automatique", "ML"],
+        ["banco de dados", "base de dados", "bases de dados", "database", "base de données", "bases de données", "BD", "DB"],
+        ["visão computacional", "visão por computador", "computer vision", "vision par ordinateur", "vision informatique"],
+        ["processamento de sinais", "processamento de sinal", "tratamento do sinal", "signal processing", "traitement du signal"],
+        ["engenharia de software", "software engineering", "génie logiciel", "ingénierie logicielle"],
+        ["sistemas operacionais", "sistemas operativos", "operating system", "systèmes d'exploitation", "SO", "OS"],
+    ]
+
+    // cada palavra da busca precisa aparecer; sigla curta so vale como palavra inteira ("IA" nao e "engenharia")
+    static func match(_ query: String, in text: String) -> Bool {
+        let fold: (String) -> String = { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+        let words = Set(fold(text).split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        let skip: Set = ["de", "da", "do", "du", "of", "la", "le"]
+        return query.split(whereSeparator: \.isWhitespace).map(String.init).allSatisfy { q in
+            let f = fold(q)
+            if f.count > 2 { return text.localizedStandardContains(q) }
+            return skip.contains(f) || words.contains(f)
+        }
+    }
+
+    static func text(_ name: String) -> String {
+        let title = splitName(name).0
+        var all = saved[title] ?? []
+        let base = ([title] + all).joined(separator: " | ").replacingOccurrences(of: "’", with: "'")
+        for group in synonyms where group.contains(where: { $0.count > 4 && base.localizedStandardContains($0) }) { all += group }
+        return all.joined(separator: " | ")
+    }
+
+    static func store(_ new: [String: [String]]) {
+        saved.merge(new) { $1 }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(saved).write(to: file, options: .atomic)
+    }
+
+    static func language(_ title: String) -> String {
+        let r = NLLanguageRecognizer()
+        r.languageConstraints = [.english, .french, .portuguese]
+        r.processString(title)
+        return r.dominantLanguage?.rawValue ?? "en"
+    }
+
+    // devolve o que conseguiu traduzir e se falta baixar algum idioma no macOS
+    static func translate(_ titles: [String]) async -> ([String: [String]], Bool) {
+        var out: [String: [String]] = [:], missing = false
+        #if compiler(>=6.2) && canImport(Translation)
+        if #available(macOS 26.0, *) {
+            let codes = ["pt": "pt-BR", "en": "en", "fr": "fr"]
+            var failed: Set<String> = []
+            for (source, names) in Dictionary(grouping: titles, by: language) {
+                for target in ["pt", "en", "fr"] where target != source {
+                    guard let from = codes[source], let to = codes[target] else { continue }
+                    let a = Locale.Language(identifier: from), b = Locale.Language(identifier: to)
+                    guard await LanguageAvailability().status(from: a, to: b) == .installed else { missing = true; failed.formUnion(names); continue }
+                    do {
+                        let session = TranslationSession(installedSource: a, target: b)
+                        let done = try await session.translations(from: names.map { .init(sourceText: $0) })
+                        for r in done { out[r.sourceText, default: []].append(r.targetText) }
+                    } catch { failed.formUnion(names) }
+                }
+            }
+            failed.forEach { out[$0] = nil }  // incompleto: tenta de novo na proxima abertura
+        }
+        #endif
+        return (out, missing)
+    }
+}
+
+final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread principal
     static let shared = Model()
+    @Published var needsLanguages = false
+    @Published var translating = false
+    private var triedTitles: Set<String> = []
+    // traduz aos poucos o que ainda nao tem traducao, sem travar a tela
+    func translateNames() {
+        guard !translating else { return }
+        let names = (status.courses + status.catalog).map(\.name) + (found ?? []).map(\.name) + (files ?? []).map(\.course)
+        var batch: [String] = []
+        for name in names {
+            let title = splitName(name).0
+            if Cross.saved[title] == nil && !triedTitles.contains(title) { triedTitles.insert(title); batch.append(title) }
+            if batch.count == 40 { break }
+        }
+        guard !batch.isEmpty else { return }
+        translating = true
+        Task.detached {
+            let (done, missing) = await Cross.translate(batch)
+            DispatchQueue.main.async {
+                Cross.store(done)
+                if missing { self.needsLanguages = true }
+                self.translating = false  // publica: as buscas na tela se refazem
+                self.translateNames()
+            }
+        }
+    }
     @Published var status = Status()
     @Published var page: Page? = .home { didSet { if oldValue != page { search = "" } } }
     @Published var busy = false
@@ -240,6 +346,7 @@ final class Model: ObservableObject {
             struct Out: Decodable { let courses: [Found]; let at: String }
             if r.ok == true, let out = try? JSONDecoder().decode(Out.self, from: data) {
                 self.found = out.courses; self.foundAt = out.at; self.statusQueue = []
+                self.translateNames()
                 self.offline = false; self.message = ""
             } else { self.searchError = r.error ?? "?"; self.fail(r) }
         }
@@ -302,6 +409,7 @@ final class Model: ObservableObject {
             struct Out: Decodable { let files: [FileItem] }
             if r.ok == true, let out = try? JSONDecoder().decode(Out.self, from: data) {
                 self.files = out.files
+                self.translateNames()
                 if !out.files.contains(where: { $0.author == self.fileTeacher }) { self.fileTeacher = nil }
                 if !out.files.contains(where: { $0.courseId == self.fileCourse }) { self.fileCourse = nil }
             } else { self.files = self.files ?? []; self.fail(r) }
@@ -315,6 +423,7 @@ final class Model: ObservableObject {
             self.loaded = true
             if r.ok == true, let s = try? JSONDecoder().decode(Status.self, from: data) {
                 self.status = s
+                self.translateNames()
                 if self.page == .others, s.othersEnabled != true { self.page = .home }
                 self.language = s.language
                 UserDefaults.standard.set(s.language, forKey: "language")
@@ -580,6 +689,17 @@ struct IconTile: View {
             .frame(width: size, height: size)
             .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
             .accessibilityHidden(true)
+    }
+}
+
+struct LanguagesHint: View {
+    @ObservedObject var m: Model
+    var body: some View {
+        if m.needsLanguages {
+            Text(m.t("Para buscar em português, inglês e francês, baixe os três em Ajustes do Sistema → Geral → Idioma e Região → Idiomas de Tradução.",
+                     "To search in Portuguese, English and French, download all three in System Settings → General → Language & Region → Translation Languages."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -963,6 +1083,7 @@ struct CoursesView: View {
                     Button { m.sync(others: other) } label: { Label(m.t("Baixar marcadas", "Download checked"), systemImage: "arrow.down.circle.fill") }
                         .buttonStyle(.borderedProminent).controlSize(.large).disabled(m.busy || !m.status.loggedIn || !(other ? m.status.catalog : m.status.courses).contains { $0.selected })
                 }
+                LanguagesHint(m: m)
                 if other && m.status.catalog.contains(where: { $0.teachers == nil }) {
                     Text(m.t("Para buscar por professor aqui, use ⋯ → Procurar de novo.", "To search by teacher here, use ⋯ → Search again."))
                         .font(.caption).foregroundStyle(.secondary)
@@ -1096,6 +1217,7 @@ struct EnrollView: View {
                     Spacer(minLength: 0)
                     Toggle(m.t("Só as que dá para entrar", "Only ones I can join"), isOn: $m.onlyJoinable).toggleStyle(.checkbox)
                 }
+                LanguagesHint(m: m)
                 if let teacher = m.enrollTeacher {
                     Button { m.enrollTeacher = nil; m.enrollQuery = "" } label: {
                         Label(teacher, systemImage: "xmark.circle.fill").font(.callout.weight(.semibold)).foregroundStyle(copper)
@@ -1223,6 +1345,7 @@ struct FilesView: View {
                     Spacer(minLength: 0)
                     if filtered { Button(m.t("Limpar", "Clear")) { m.search = ""; m.fileTeacher = nil; m.fileCourse = nil } }
                 }
+                LanguagesHint(m: m)
                 if !all.isEmpty && !all.contains(where: { !$0.author.isEmpty }) {
                     Text(m.t("Sincronize uma vez para ver quem enviou cada arquivo. Se continuar vazio, o Moodle não informa.",
                              "Sync once to see who sent each file. If it stays empty, Moodle does not say."))
