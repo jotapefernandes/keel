@@ -17,6 +17,7 @@ struct Course: Decodable, Identifiable {
     var teachers: [String]? = nil
     var state: String? = nil  // "ongoing" | "finished", pelo calendario ou marcado a mao
     var marked: Bool? = nil; var aside: Bool? = nil  // marcada a mao; vai para Finalizadas
+    var hidden: Bool? = nil  // fora da lista, por escolha do aluno
 
     // cada palavra pode estar no nome, no codigo ou no professor, em qualquer ordem e sem acento
     func matches(_ query: String) -> Bool {
@@ -1169,8 +1170,10 @@ struct CourseRow: View {
                         Button { closed("") } label: { check(m.t("Automático (pelo calendário)", "Automatic (from the calendar)"), course.marked != true) }
                     }
                     Button(m.t("Renumerar arquivos…", "Renumber files…")) { m.previewRenumber(course) }
+                    Divider()
+                    Button(course.hidden == true ? m.t("Mostrar na lista", "Show in list") : m.t("Ocultar da lista", "Hide from list")) { hide(course.hidden != true) }
                 } label: { Image(systemName: "ellipsis") }.accessibilityLabel(m.t("Mais opções", "More options")).menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24)
-                    .help(m.t("Semestre, situação e numeração", "Semester, status and numbering"))
+                    .help(m.t("Semestre, situação, numeração e ocultar", "Semester, status, numbering and hide"))
             }
             Toggle(course.name, isOn: Binding(get: { course.selected }, set: { m.select(course, $0, other: other) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
@@ -1209,6 +1212,10 @@ struct CourseRow: View {
     func closed(_ value: String) {
         m.set(["closed": [course.id, value] as [Any]])
         m.message = m.t("A pasta muda de lugar na próxima sincronização.", "The folder moves on the next sync.")
+    }
+    func hide(_ on: Bool) {
+        if let i = m.status.courses.firstIndex(where: { $0.id == course.id }) { m.status.courses[i].hidden = on }
+        m.set(["hide": [course.id, on] as [Any]])
     }
     func semester(_ s: String) {
         m.set(["semester": [course.id, s]])
@@ -1271,9 +1278,12 @@ struct TermMenu: View {
 struct CoursesView: View {
     @ObservedObject var m: Model
     let other: Bool
-    var list: [Course] {
+    @AppStorage("showHidden") private var showHidden = false
+    var found: [Course] {
         (other ? m.status.catalog : m.status.courses).filter { $0.matches(m.search) }
     }
+    var list: [Course] { found.filter { $0.hidden != true } }
+    var tucked: [Course] { found.filter { $0.hidden == true } }
     var groups: [(String, [Course])] {
         let all = Dictionary(grouping: list) { (other ? $0.category : $0.semester) ?? "—" }
         // com semestres proprios, o mais recente vem primeiro
@@ -1282,7 +1292,7 @@ struct CoursesView: View {
     }
     var summary: String {
         let all = other ? m.status.catalog : m.status.courses
-        if !m.search.isEmpty { return m.t("\(list.count) de \(all.count) com “\(m.search)”", "\(list.count) of \(all.count) match “\(m.search)”") }
+        if !m.search.isEmpty { return m.t("\(found.count) de \(all.count) com “\(m.search)”", "\(found.count) of \(all.count) match “\(m.search)”") }
         let chosen = all.filter { $0.selected }
         let base = m.t("\(chosen.count) de \(all.count) sendo baixadas", "\(chosen.count) of \(all.count) being downloaded")
         return other ? base + " · \(Int(chosen.reduce(0) { $0 + ($1.mb ?? 0) })) MB" : base
@@ -1314,7 +1324,7 @@ struct CoursesView: View {
             }.padding([.horizontal, .top], 24)
             .onAppear { if !other { m.fetchTeachersOnce() } }
             .onChange(of: m.status.courses.count) { if !other { m.fetchTeachersOnce() } }
-            if list.isEmpty {
+            if found.isEmpty {
                 VStack {
                     Empty(art: "calm", title: m.t("Nada por aqui", "Nothing here"),
                           text: !m.search.isEmpty ? m.t("Nenhuma disciplina ou professor com esse nome.", "No course or teacher with that name.")
@@ -1345,6 +1355,14 @@ struct CoursesView: View {
                             } else {
                                 ForEach(group.1) { CourseRow(m: m, course: $0, other: other) }
                             }
+                        }
+                        if !tucked.isEmpty {
+                            let open = showHidden || !m.search.isEmpty  // a busca tambem acha o que esta oculto
+                            Button { showHidden.toggle() } label: {
+                                Label(m.t("Ocultas (\(tucked.count))", "Hidden (\(tucked.count))"), systemImage: open ? "chevron.down" : "chevron.right")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }.buttonStyle(.plain).padding(.top, 14)
+                            if open { ForEach(tucked) { CourseRow(m: m, course: $0, other: other) } }
                         }
                     }.padding([.horizontal, .bottom], 24)
                 }
@@ -1927,6 +1945,7 @@ func helpTopics(_ t: (String, String) -> String) -> [HelpTopic] {
             t("Em Minhas disciplinas, use Organizar por meus semestres e diga quando começou o seu 1º semestre. Cada um dura 6 meses.", "In My courses, use Organize by my semesters and pick when your 1st semester started. Each lasts 6 months."),
             t("Com o calendário ligado, o que já teve a última aula vai para a subpasta Finalizadas enquanto o semestre ainda tem aulas em outras. No fim do semestre, tudo volta a ficar junto.", "With the calendar connected, courses past their last class move to a Finished subfolder while others in that semester still have classes. When the semester ends, everything sits together again."),
             t("Para marcar à mão: ⋯ na disciplina → Situação → Encerrada ou Em andamento. Sua marcação vale mais que o calendário e a disciplina fica em Finalizadas até o semestre acabar pela data; Automático volta a seguir o calendário.", "To mark it yourself: ⋯ on the course → Status → Finished or In progress. Your mark overrides the calendar and the course stays under Finished until the semester ends by date; Automatic follows the calendar again."),
+            t("Para limpar a lista: ⋯ → Ocultar da lista. Os arquivos ficam no Mac e a disciplina continua sendo baixada se estiver marcada; ela volta em Ocultas, no fim da página.", "To tidy the list: ⋯ → Hide from list. Files stay on your Mac and the course keeps downloading if it is switched on; find it again under Hidden, at the bottom of the page."),
             t("As pastas se movem na sincronização seguinte.", "Folders move on the next sync."),
         ], page: .mine),
         HelpTopic(id: "sync", symbol: "arrow.clockwise", title: t("Sincronizar", "Syncing"), lines: [

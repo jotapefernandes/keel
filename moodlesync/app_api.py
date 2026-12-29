@@ -211,7 +211,8 @@ def status(cfg: Config, _data) -> dict:
     aside = agenda.set_aside({row["id"]: row["semester"] for row in courses}, state, marked,
                              layout.past_labels(cfg.term_start))
     for row in courses:
-        row.update(state=state.get(row["id"], ""), marked=row["id"] in marked, aside=row["id"] in aside)
+        row.update(state=state.get(row["id"], ""), marked=row["id"] in marked, aside=row["id"] in aside,
+                   hidden=row["id"] in cfg.hidden)
     catalog = [dict(c, teachers=_teacher_names(c), selected=c["id"] in cfg.extra_ids, **stored.get(c["id"], {"dir": ""}))
                for c in _read(cfg, "catalog.json")]
     last = _read(cfg, "last.json") or {}
@@ -474,6 +475,10 @@ def settings(cfg: Config, data: dict) -> dict:
         if value in ("yes", "no"):
             marked[course_id] = value == "yes"
         changes["closed"] = tuple(sorted(marked.items()))
+    if "hide" in data:
+        course_id, hide = int(data["hide"][0]), bool(data["hide"][1])
+        hidden = set(cfg.hidden) - {course_id}
+        changes["hidden"] = tuple(sorted(hidden | {course_id} if hide else hidden))
     if "term_start" in data:
         value = str(data["term_start"])
         if value and not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", value):
@@ -492,7 +497,7 @@ def settings(cfg: Config, data: dict) -> dict:
             changes["root"] = new
     if cfg.base_url and changes.get("base_url", cfg.base_url) != cfg.base_url:
         _forget_site(cfg)  # M5/S20: outro Moodle, outros numeros de disciplina e outro token
-        changes.update(course_ids=(), extra_ids=(), semesters=(), closed=())
+        changes.update(course_ids=(), extra_ids=(), semesters=(), closed=(), hidden=())
     config.save(dataclasses.replace(cfg, **changes))
     return {}
 

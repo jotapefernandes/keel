@@ -45,7 +45,7 @@ The app is built on your own Mac and installed in `~/Applications`. If Apple's C
 
 ### Courses by semester
 
-Finished courses move to their own group. Your school calendar decides when a course is over, and you can override it from the course menu: **⋯ → Status**.
+Finished courses move to their own group. Your school calendar decides when a course is over, and you can override it from the course menu: **⋯ → Status**. To reduce clutter, **⋯ → Hide from list** tucks a course under *Hidden* without deleting its files.
 
 <img src="docs/courses.png" alt="Courses split into in progress and finished" width="100%">
 

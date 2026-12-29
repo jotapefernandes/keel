@@ -20,6 +20,7 @@ class Config:
     others_enabled: bool = False     # opcional: baixar disciplinas sem matricula
     semesters: tuple = ()            # ((course_id, rotulo), ...) escolhidos pelo usuario
     closed: tuple = ()               # (id, encerrada?) marcado a mao; vale mais que o calendario
+    hidden: tuple = ()               # disciplinas fora da lista (continuam sincronizando)
     term_start: str = ""             # "AAAA-MM" do 1o semestre do aluno; vazio = nomes da faculdade
 
 

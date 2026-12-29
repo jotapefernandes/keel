@@ -156,4 +156,7 @@ class Folders(unittest.TestCase):
             self.assertFalse(done.exists())  # "em andamento" vale mais que o calendario
             config.save(marked)
             self.assertEqual(config.load(cfg.state_dir).closed, ((101, True),))
+            for wanted, saved in ((True, (101,)), (True, (101,)), (False, ())):
+                app_api.settings(config.load(cfg.state_dir), {"hide": [101, wanted]})
+                self.assertEqual(config.load(cfg.state_dir).hidden, saved)
 
