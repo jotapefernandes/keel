@@ -28,10 +28,16 @@ def _run(args: list, cwd: Path) -> str:
                           text=True, timeout=900).stdout
 
 
+# o git escolhe o verificador pela assinatura, nao por gpg.format: sem isto, uma assinatura
+# PGP ou X.509 iria para o gpg e valeria qualquer chave do chaveiro
+_NO_GPG = [arg for name in ("gpg.program", "gpg.openpgp.program", "gpg.x509.program")
+           for arg in ("-c", name + "=/usr/bin/false")]
+
+
 def _signed(tag: str, signers: Path, source: Path, run) -> bool:
     """Etiqueta assinada por uma chave conhecida, e com o mesmo nome dentro da assinatura."""
     try:
-        run(["git", "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile=%s" % signers,
+        run(["git", *_NO_GPG, "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile=%s" % signers,
              "verify-tag", "refs/tags/" + tag], source)
         body = run(["git", "cat-file", "tag", "refs/tags/" + tag], source)
     except subprocess.CalledProcessError:

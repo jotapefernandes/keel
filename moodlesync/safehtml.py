@@ -9,8 +9,14 @@ import re
 from pathlib import Path
 
 SUFFIXES = (".html", ".htm", ".shtml", ".shtm", ".ehtml")
-# tambem rodam scripts no navegador, mas nao da para proteger por dentro: o indice nao os liga
-ACTIVE = (".svg", ".svgz", ".xhtml", ".xht", ".xml", ".xsl", ".xslt", ".mht", ".mhtml", ".webarchive")
+# o indice so liga o que o navegador nao executa (e as paginas protegidas acima). Lista do que
+# pode, nunca do que nao pode: sempre sobra um .xhtm ou .rss que roda script
+LINKABLE = frozenset(SUFFIXES + (
+    ".pdf", ".txt", ".md", ".csv", ".tsv", ".rtf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx",
+    ".odt", ".odp", ".ods", ".pages", ".key", ".numbers", ".png", ".jpg", ".jpeg", ".gif", ".heic",
+    ".webp", ".tif", ".tiff", ".bmp", ".mp3", ".m4a", ".wav", ".mp4", ".mov", ".m4v", ".srt", ".vtt",
+    ".epub", ".ipynb", ".py", ".java", ".c", ".h", ".cpp", ".m", ".r", ".sql", ".tex", ".log", ".json",
+    ".zip", ".gz", ".tar", ".7z", ".rar", ".webloc"))
 POLICY = (b'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
           b'frame-src https: http:; img-src https: data: file:; media-src https: data: file:; '
           b'style-src \'unsafe-inline\' https: file:; font-src https: data:; '

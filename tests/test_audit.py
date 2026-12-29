@@ -49,6 +49,17 @@ class HostileHtml(unittest.TestCase):
         self.assertIsNone(report._href(cfg, Path("/r/c"), "c/010 a.SVG"))
         self.assertEqual(report._href(cfg, Path("/r/c"), "c/a.pdf"), "./a.pdf")
 
+    def test_index_links_only_inert_files(self):
+        cfg = Config("https://x.test", Path("/r"), Path("/s"), ())
+        for name in ("a.xhtm", "a.rss", "a.xhtml", "a.jhtml", "semextensao"):
+            self.assertIsNone(report._href(cfg, Path("/r/c"), "c/" + name), name)
+        for name in ("a.PDF", "a.html", "a.py", "a.webloc"):
+            self.assertIsNotNone(report._href(cfg, Path("/r/c"), "c/" + name), name)
+        with tempfile.TemporaryDirectory() as tmp:  # pasta com ponto no nome continua ligada
+            (Path(tmp) / "c" / "010 Aula 1.5").mkdir(parents=True)
+            cfg = Config("https://x.test", Path(tmp), Path("/s"), ())
+            self.assertIsNotNone(report._href(cfg, Path(tmp) / "c", "c/010 Aula 1.5"))
+
     def test_large_hostile_input_is_quick(self):
         start = time.monotonic()
         size = 1 << 20
@@ -101,3 +112,30 @@ class UpdateBuildsWhatWasSigned(unittest.TestCase):
             git("tag", "-s", "-m", "x", "v1.1.0")
             self.assertEqual(update.check(clone), "1.1.0")
             self.assertEqual((tmp / "result").read_text().strip(), "dono")
+
+
+class PgpSignaturesNeverReachGpg(unittest.TestCase):
+    def test_configured_gpg_is_not_called(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            fake = tmp / "gpg"  # aprovaria qualquer assinatura
+            fake.write_text('#!/bin/sh\ncat >/dev/null\n: > "%s"\n'
+                            'printf "[GNUPG:] NEWSIG\\n[GNUPG:] GOODSIG 0 x\\n[GNUPG:] VALIDSIG 0 0 0\\n"\n' % (tmp / "used"))
+            fake.chmod(0o755)
+
+            def git(*args, **kw):
+                return subprocess.run(["/usr/bin/git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+                                      + list(args), cwd=str(tmp), check=True, capture_output=True,
+                                      text=True, **kw).stdout.strip()
+
+            git("init", "-q")
+            git("commit", "-qm", "x", "--allow-empty")
+            body = ("object %s\ntype commit\ntag v9.0.0\ntagger t <t@example.invalid> 0 +0000\n\nm\n"
+                    "-----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----\n" % git("rev-parse", "HEAD"))
+            git("update-ref", "refs/tags/v9.0.0", git("hash-object", "-t", "tag", "-w", "--stdin", input=body))
+            git("config", "gpg.program", str(fake))
+            git("config", "gpg.openpgp.program", str(fake))
+            (tmp / "signers").write_text("ninguem ssh-ed25519 AAAA\n")
+            self.assertFalse(update._signed("v9.0.0", tmp / "signers", tmp, update._run))
+            self.assertFalse((tmp / "used").exists())
+
