@@ -1,5 +1,6 @@
 """Calendario da escola: leitura, casamento com disciplinas e pasta de finalizadas."""
 import os
+import re
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,13 @@ def event(title, days, zone="Europe/Paris"):
 
 ICS = ("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Coastal Biology - Exa\r\n men\r\nLOCATION:Room\\, 1\r\n"
        "DTSTART;TZID=Europe/Paris:20270118T140000\r\nDTEND:20270118T140000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+
+
+def _reply_numbers() -> set:
+    """Campos que o app le como numero em toda resposta, antes de olhar o resto."""
+    source = (Path(__file__).parent.parent / "app" / "main.swift").read_text("utf-8")
+    body = source[source.index("struct Reply: Decodable {"):]
+    return set(re.findall(r"var (\w+): Int(?:64)?\?", body[:body.index("}")]))
 
 
 class Reading(unittest.TestCase):
@@ -82,6 +90,7 @@ class Commands(unittest.TestCase):
                     self.assertEqual(app_api.agenda_refresh(cfg, {"events": []})["count"], 0)
                 view = app_api.agenda_view(cfg, {})
                 self.assertEqual(view["count"], 3)
+                self.assertFalse(set(view) & _reply_numbers(), "o app descartaria a resposta inteira")
                 self.assertEqual([e["course"] for e in view["exams"]], [2])
                 self.assertEqual([u["key"] for u in view["unknown"]], ["Geology"])
                 self.assertEqual(view["zone"], "Europe/Paris")

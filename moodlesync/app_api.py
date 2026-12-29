@@ -121,7 +121,7 @@ def agenda_view(cfg: Config, _data) -> dict:
         if not cache[name] and name not in data["links"] and not agenda._EVENTS_ONLY.search(name):
             entry = unknown.setdefault(name, {"name": _shown(name), "key": name, "count": 0, "start": event["start"]})
             entry["count"] += 1
-    return {"events": events, "exams": exams, "unknown": [u for u in unknown.values() if u["count"] >= 2],
+    return {"classes": events, "exams": exams, "unknown": [u for u in unknown.values() if u["count"] >= 2],
             "courses": [{"id": i, "name": _shown(n)} for i, n in sorted(names.items(), key=lambda x: x[1].casefold())],
             "source": data["source"], "at": data["at"], "count": len(data["events"]),
             "hasLink": bool(agenda.get_link(cfg.base_url)), "zone": _zone(cfg, data["events"])}

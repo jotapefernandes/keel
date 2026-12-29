@@ -51,7 +51,7 @@ struct AgendaEvent: Decodable, Identifiable {
 struct Agenda: Decodable {
     struct Unknown: Decodable, Identifiable { let name: String; let key: String; let count: Int; let start: String; var id: String { key } }
     struct Choice: Decodable, Identifiable { let id: Int; let name: String }
-    let events: [AgendaEvent]; let exams: [AgendaEvent]; let unknown: [Unknown]; let courses: [Choice]
+    let classes: [AgendaEvent]; let exams: [AgendaEvent]; let unknown: [Unknown]; let courses: [Choice]
     let source: String; let at: String; let count: Int; let hasLink: Bool; let zone: String
 }
 func agendaDate(_ text: String) -> Date { ISO8601DateFormatter().date(from: text) ?? .distantPast }
@@ -213,6 +213,9 @@ final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread
     func loadAgenda(then: (() -> Void)? = nil) {
         engine("agenda") { data, r in
             if r.ok == true, let a = try? JSONDecoder().decode(Agenda.self, from: data) { self.agenda = a }
+            else {  // nunca falhar calado: a tela ficaria vazia como se nada tivesse sido escolhido
+                self.agendaNote = self.t("Não consegui mostrar o calendário: \(r.error ?? "resposta inesperada")", "Could not show the calendar: \(r.error ?? "unexpected reply")")
+            }
             then?()
         }
     }
@@ -1452,7 +1455,7 @@ struct AgendaView: View {
         return (m.agenda?.exams ?? []).filter { seen.insert($0.subject + clock($0.startDate, "yMd")).inserted }.prefix(6).map { $0 }
     }
     var days: [(Date, [AgendaEvent])] {
-        Dictionary(grouping: m.agenda?.events ?? []) { Calendar.current.startOfDay(for: $0.startDate) }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+        Dictionary(grouping: m.agenda?.classes ?? []) { Calendar.current.startOfDay(for: $0.startDate) }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
     }
     var subtitle: String {
         guard let a = m.agenda, a.count > 0 else { return m.t("Aulas, salas e provas do calendário da escola", "Classes, rooms and exams from the school calendar") }
@@ -2000,7 +2003,7 @@ struct MenuView: View {
                             note("exclamationmark.triangle.fill", gold, m.status.errors.count == 1 ? m.t("1 aviso da última vez", "1 note from last time") : m.t("\(m.status.errors.count) avisos da última vez", "\(m.status.errors.count) notes from last time"))
                         }.buttonStyle(.plain)
                     }
-                    if let next = m.agenda?.events.first(where: { $0.endDate > Date() }) {
+                    if let next = m.agenda?.classes.first(where: { $0.endDate > Date() }) {
                         Button { show(.agenda) } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: next.exam ? "checklist" : "clock.fill").foregroundStyle(next.exam ? rose : indigo)
