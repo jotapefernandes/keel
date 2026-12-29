@@ -1338,7 +1338,7 @@ struct CoursesView: View {
                             }.padding(.top, 10)
                             let done = group.1.filter { !other && $0.aside == true }
                             if !done.isEmpty {
-                                Text(m.t("Em andamento", "In progress")).font(.caption.weight(.semibold)).foregroundStyle(copper)
+                                if done.count < group.1.count { Text(m.t("Em andamento", "In progress")).font(.caption.weight(.semibold)).foregroundStyle(copper) }
                                 ForEach(group.1.filter { $0.aside != true }) { CourseRow(m: m, course: $0, other: other) }
                                 Text(m.t("Finalizadas", "Finished")).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
                                 ForEach(done) { CourseRow(m: m, course: $0, other: other) }
@@ -1926,7 +1926,7 @@ func helpTopics(_ t: (String, String) -> String) -> [HelpTopic] {
         HelpTopic(id: "terms", symbol: "calendar.badge.clock", title: t("Semestres e disciplinas finalizadas", "Semesters and finished courses"), lines: [
             t("Em Minhas disciplinas, use Organizar por meus semestres e diga quando começou o seu 1º semestre. Cada um dura 6 meses.", "In My courses, use Organize by my semesters and pick when your 1st semester started. Each lasts 6 months."),
             t("Com o calendário ligado, o que já teve a última aula vai para a subpasta Finalizadas enquanto o semestre ainda tem aulas em outras. No fim do semestre, tudo volta a ficar junto.", "With the calendar connected, courses past their last class move to a Finished subfolder while others in that semester still have classes. When the semester ends, everything sits together again."),
-            t("Para marcar à mão: ⋯ na disciplina → Situação → Encerrada ou Em andamento. Sua marcação vale mais que o calendário; Automático volta a segui-lo.", "To mark it yourself: ⋯ on the course → Status → Finished or In progress. Your mark overrides the calendar; Automatic follows it again."),
+            t("Para marcar à mão: ⋯ na disciplina → Situação → Encerrada ou Em andamento. Sua marcação vale mais que o calendário e a disciplina fica em Finalizadas até o semestre acabar pela data; Automático volta a seguir o calendário.", "To mark it yourself: ⋯ on the course → Status → Finished or In progress. Your mark overrides the calendar and the course stays under Finished until the semester ends by date; Automatic follows the calendar again."),
             t("As pastas se movem na sincronização seguinte.", "Folders move on the next sync."),
         ], page: .mine),
         HelpTopic(id: "sync", symbol: "arrow.clockwise", title: t("Sincronizar", "Syncing"), lines: [

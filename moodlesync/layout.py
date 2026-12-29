@@ -66,6 +66,16 @@ def semester_label(course: dict, category: str | None, overrides: dict,
     return "%d-%d %s" % (year, year + 1, half)
 
 
+def past_labels(term_start: str) -> set:
+    """Rotulos dos semestres do aluno que ja acabaram (sem 1o semestre definido, nenhum)."""
+    if not term_start:
+        return set()
+    year, month = (int(x) for x in term_start.split("-"))
+    now = datetime.now()
+    current = max(0, (now.year - year) * 12 + now.month - month) // 6 + 1
+    return {tr("%dº semestre", "Semester %d") % n for n in range(1, current)}
+
+
 def my_folder() -> str:
     return tr("Minhas disciplinas", "My courses")
 

@@ -78,7 +78,8 @@ def _finished(cfg, enrolled: dict, meta: dict, overrides: dict, seen: dict) -> s
         courses.append({"id": course_id, "name": tree._name(course.get("fullname"))})
         groups[course_id] = layout.semester_label(course, category, overrides, cfg.term_start,
                                                   seen.get(course_id, 0))
-    return agenda.set_aside(groups, agenda.states(data, courses, marked=marked), marked)
+    return agenda.set_aside(groups, agenda.states(data, courses, marked=marked), marked,
+                            layout.past_labels(cfg.term_start))
 
 
 def _fold(relpath: str) -> str:

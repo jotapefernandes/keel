@@ -195,11 +195,10 @@ def states(data: dict, courses: list, now: datetime | None = None, marked: dict 
     return out
 
 
-def set_aside(groups: dict, state: dict, marked: dict | None = None) -> set:
-    """Quem vai para 'Finalizadas': so enquanto o mesmo semestre ainda nao acabou."""
+def set_aside(groups: dict, state: dict, marked: dict | None = None, over: set = frozenset()) -> set:
+    """Quem vai para 'Finalizadas'. Pelo calendario: so enquanto o mesmo semestre tem aula em outra.
+    Marcada a mao: sempre, ate o semestre acabar pela data (a escolha do aluno nao pode sumir)."""
     marked = marked or {}
     busy = {group for course_id, group in groups.items() if state.get(course_id) == "ongoing"}
-    # quem o aluno marcou a mao sai de lado mesmo sem calendario, se sobrar alguma nao encerrada
-    open_ = {group for course_id, group in groups.items() if state.get(course_id) != "finished"}
     return {i for i, group in groups.items() if state.get(i) == "finished"
-            and (group in busy or (marked.get(i) and group in open_))}
+            and (group in busy or (marked.get(i) and group not in over))}

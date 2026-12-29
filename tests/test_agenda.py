@@ -140,7 +140,16 @@ class Folders(unittest.TestCase):
             sync.run(marked, client)
             self.assertEqual(len(list(done.iterdir())), 1)
             sync.run(dataclasses.replace(cfg, closed=((101, True), (102, True))), client)
-            self.assertFalse(done.exists())  # tudo encerrado: fica junto
+            self.assertEqual(len(list(done.iterdir())), 2)  # marcada a mao: aparece mesmo sendo todas
+            over = dataclasses.replace(cfg, closed=((101, True), (102, True)), term_start="2020-02")
+            self.assertEqual(agenda.set_aside({101: layout.tr("%dº semestre", "Semester %d") % 1},
+                                              {101: "finished"}, dict(over.closed),
+                                              layout.past_labels(over.term_start)), set())  # semestre passado
+            sync.run(cfg, client)
+            sync.run(dataclasses.replace(cfg, closed=((101, True),), semesters=((101, "M2 S1"),)), client)
+            alone = cfg.root / layout.my_folder() / "M2 S1" / layout.finished_folder()
+            self.assertEqual(len(list(alone.iterdir())), 1)  # sozinha no grupo, ainda assim vai
+            sync.run(cfg, client)
             names = {c["id"]: agenda.subject(c["fullname"]) for c in fake.courses}
             agenda.save(cfg.state_dir, {"events": [event(names[101] + " - a", -9), event(names[102] + " - b", 9)]})
             sync.run(dataclasses.replace(cfg, closed=((101, False),)), client)

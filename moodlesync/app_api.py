@@ -208,7 +208,8 @@ def status(cfg: Config, _data) -> dict:
             teachers=_teacher_names(c), selected=c["id"] in cfg.course_ids, **stored.get(c["id"], {"dir": "", "files": 0})))
     marked = dict(cfg.closed)
     state = agenda.states(agenda.load(cfg.state_dir), mine, marked=marked)
-    aside = agenda.set_aside({row["id"]: row["semester"] for row in courses}, state, marked)
+    aside = agenda.set_aside({row["id"]: row["semester"] for row in courses}, state, marked,
+                             layout.past_labels(cfg.term_start))
     for row in courses:
         row.update(state=state.get(row["id"], ""), marked=row["id"] in marked, aside=row["id"] in aside)
     catalog = [dict(c, teachers=_teacher_names(c), selected=c["id"] in cfg.extra_ids, **stored.get(c["id"], {"dir": ""}))
