@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from . import layout, numbering, prefetch, tags, tree
+from . import layout, numbering, prefetch, safehtml, tags, tree
 from .i18n import set_language, tr
 from .api import origin
 from .models import (AuthError, Config, MoodleError, Move, ServiceUnavailable,
@@ -433,6 +433,10 @@ class _CourseSync:
             else:
                 temp.write_bytes(data)
                 sha = hashlib.sha256(data).hexdigest()
+            if data is None and split_ext(wanted)[1].lower() in safehtml.SUFFIXES:
+                page = safehtml.protect(temp.read_bytes())
+                temp.write_bytes(page)
+                sha = hashlib.sha256(page).hexdigest()
             if kind == "updated" and sha == record["sha256"]:
                 record.update(meta, status="ok")
                 return
@@ -571,6 +575,24 @@ def _check_space(root: Path, needed: int) -> None:
                           % (needed // 1048576, free // 1048576))
 
 
+def _protect_existing(cfg, store) -> None:
+    """Protege as paginas baixadas antes de a protecao existir."""
+    paths = [r[0] for r in store.db.execute(
+        "SELECT relpath FROM items WHERE relpath IS NOT NULL UNION SELECT relpath FROM versions")]
+    for relpath in paths:
+        if not relpath or split_ext(relpath)[1].lower() not in safehtml.SUFFIXES:
+            continue
+        path = cfg.root / relpath
+        try:
+            if safehtml.protect_file(path):
+                sha = _sha_file(path)
+                for table in ("items", "versions"):
+                    store.db.execute("UPDATE %s SET sha256=? WHERE relpath=?" % table, (sha, relpath))
+        except OSError:
+            continue
+    store.commit()
+
+
 # ---------------------------------------------------------------- API publica
 
 def run(cfg: Config, client: Any, *, dry_run: bool = False, restore: bool = False,
@@ -654,6 +676,7 @@ def _run(cfg, client, store, dry_run, restore, moment, fixed_now, others, progre
     total = sum(n.filesize for job in jobs for n in job.todo)
     if not dry_run:
         _check_space(cfg.root, total)
+        _protect_existing(cfg, store)
     state = {"done": 0, "start": time.monotonic()}
     lock = threading.Lock()  # o progresso chega das threads de download
     state.update(position=0, name="", fresh=0, shown=0.0)

@@ -66,12 +66,14 @@ def check(source: Path = MANAGED, *, run=_run, require_signature: bool = True) -
         return None
     newest = newer[0]
     previous = run(["git", "rev-parse", "HEAD"], source).strip()
+    # pelo commit, nunca pelo nome: um branch "vX.Y.Z" teria preferencia sobre a etiqueta
+    commit = run(["git", "rev-parse", "--verify", "refs/tags/%s^{commit}" % newest], source).strip()
     # compila so o que veio assinado: desfaz edicoes e apaga sobras na copia gerenciada
-    run(["git", "checkout", "--quiet", "--force", newest], source)
+    run(["git", "checkout", "--quiet", "--force", "--detach", commit], source)
     run(["git", "clean", "--quiet", "-fdx", "-e", ".installed"], source)
     try:
         run(["bash", "app/build.sh"], source)
     except subprocess.CalledProcessError:
-        run(["git", "checkout", "--quiet", previous], source)
+        run(["git", "checkout", "--quiet", "--force", "--detach", previous], source)
         raise
     return newest.lstrip("v")

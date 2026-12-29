@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from .i18n import set_language, tr
 from .numbering import label
+from .safehtml import ACTIVE
 
 MARKER = "<!-- moodle-sync:generated -->"
 INDEX_NAME = "_INDEX.html"
@@ -69,8 +70,8 @@ def _day(stamp: str) -> str:
 
 
 def _href(cfg, course_dir: Path, relpath):
-    """Link relativo e codificado; None se o caminho sair da raiz."""
-    if not relpath:
+    """Link relativo e codificado; None se sair da raiz ou se abriria scripts no navegador."""
+    if not relpath or relpath.lower().endswith(ACTIVE):
         return None
     target = os.path.normpath(os.path.join(str(cfg.root), relpath))
     if not target.startswith(os.path.normpath(str(cfg.root)) + os.sep):
@@ -162,6 +163,8 @@ def _render_course(cfg, course, items, events, now) -> str:
             tags += '<span class="tag">%s</span>' % (tr("NOVO", "NEW") if mark == "new" else tr("VERSÃO NOVA", "NEW VERSION"))
         if _status(item.status):
             tags += '<span class="tag">%s</span>' % _status(item.status)
+        if item.kind == "file" and item.relpath and item.relpath.lower().endswith(ACTIVE):
+            tags += '<span class="tag">%s</span>' % tr("abra pelo Finder", "open from Finder")
         numbered = item.kind != "label" and item.number > 0
         number = label(item.number, item.suffix) if numbered else ""
         date = ""

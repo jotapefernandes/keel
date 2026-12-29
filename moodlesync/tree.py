@@ -27,7 +27,14 @@ class Node:
     disk: str | None = None  # nome no disco, se diferente do nome original
 
 
+_TAG = re.compile(r"<(?:[^>\"']|\"[^\"]*\"|'[^']*')*>")
+_TAG_NAME = re.compile(r"</?([a-zA-Z][^\s/>]*)")
+_USED = {"a", "video", "audio", "source", "br", "p", "div", "li"}
+
+
 class _Text(HTMLParser):
+    """Recebe uma etiqueta por vez, de _parse."""
+
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.text: list = []
@@ -45,15 +52,37 @@ class _Text(HTMLParser):
         elif tag in ("br", "p", "div", "li"):
             self.text.append(" ")
 
-    def handle_data(self, data):
-        self.text.append(data)
-
 
 def _parse(fragment) -> _Text:
-    parser = _Text()
-    parser.feed(str(fragment or ""))
-    parser.close()
-    return parser
+    """Uma so passada: o HTMLParser sozinho leva tempo quadratico com HTML malicioso."""
+    parser, source = _Text(), str(fragment or "")
+    at, quotes = 0, True
+    while True:
+        start = source.find("<", at)
+        parser.text.append(html.unescape(source[at:] if start < 0 else source[at:start]))
+        if start < 0:
+            return parser
+        if source.startswith("<!--", start):
+            end = source.find("-->", start + 4) + 3
+            if end < 3:
+                return parser
+            at = end
+            continue
+        following = source[start + 1:start + 2]
+        if not (following in ("/", "!", "?") or following.isascii() and following.isalpha()):
+            parser.text.append("<")
+            at = start + 1
+            continue
+        match = _TAG.match(source, start) if quotes else None
+        quotes = match is not None  # aspas sem par: dali em diante vale o primeiro ">"
+        end = match.end() if match else source.find(">", start) + 1
+        if not end:
+            return parser
+        name = _TAG_NAME.match(source, start, end)
+        if name and source[start + 1] != "/" and name.group(1).lower() in _USED:
+            parser.reset()
+            parser.feed(source[start:end])
+        at = end
 
 
 def _plain(fragment) -> str:
@@ -61,7 +90,7 @@ def _plain(fragment) -> str:
 
 
 def _name(value) -> str:
-    return " ".join(html.unescape(re.sub(r"<[^>]*>", "", str(value or ""))).split())
+    return " ".join(html.unescape(re.sub(r"<[^<>]*>", "", str(value or ""))).split())
 
 
 def _visible(data: dict) -> bool:

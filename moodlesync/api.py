@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 from .config import validate_base_url
 from .models import AuthError, MoodleError, ServiceUnavailable
@@ -47,6 +47,18 @@ def origin(url: str) -> tuple:
             port or _DEFAULT_PORTS.get(parts.scheme.lower()))
 
 
+def _climbs(path: str) -> bool:
+    """O caminho tem '.' ou '..' (mesmo codificados), que o servidor resolveria para fora dele?"""
+    for _ in range(5):
+        if "\\" in path or any(p.split(";", 1)[0] in (".", "..") for p in path.split("/")):
+            return True
+        decoded = unquote(path)
+        if decoded == path:
+            return False
+        path = decoded
+    return True  # codificado vezes demais para ser um nome de verdade
+
+
 def pluginfile_url(base_url: str, fileurl: str) -> str | None:
     """URL (sem token) do arquivo em webservice/pluginfile.php, ou None se nao for do site."""
     try:
@@ -61,7 +73,8 @@ def pluginfile_url(base_url: str, fileurl: str) -> str | None:
     ws = base_path + "/webservice/pluginfile.php/"
     if path.startswith(plain):
         path = ws + path[len(plain):]
-    if not path.startswith(ws):
+    # o token vai neste pedido: "../" o levaria a outro programa do mesmo servidor
+    if not path.startswith(ws) or _climbs(path):
         return None
     path = quote(path, safe="/%:@!$&'()*+,;=-._~")
     query = urlencode([(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
