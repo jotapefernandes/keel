@@ -1,0 +1,310 @@
+"""Ponte entre o app e o motor: `python3 -m moodlesync.app_api COMANDO`.
+
+Entrada (quando houver) em JSON pela entrada padrao; saida em linhas JSON.
+A ultima linha tem "ok". O token nunca aparece na saida.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import secrets
+import shutil
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import api, auth, config, keychain, layout, notify, report, sync, tree, update
+from .i18n import set_language, tr
+from .models import AuthError, Config, MoodleError, ServiceUnavailable, SyncLocked
+from .store import Store
+
+DEFAULT_URL = ""  # cada pessoa informa o endereco do seu Moodle
+
+
+LOGIN_WINDOW = 15 * 60  # o link de login so vale por 15 minutos
+
+
+def emit(data: dict) -> None:
+    print(json.dumps(data, ensure_ascii=False), flush=True)
+
+
+def _cfg() -> Config:
+    state = config.default_state_dir()
+    try:
+        cfg = config.load(state)
+    except FileNotFoundError:
+        cfg = Config(DEFAULT_URL, Path.home() / "Moodle", state, ())
+    set_language(cfg.language)
+    return cfg
+
+
+def _client(cfg: Config) -> api.MoodleClient:
+    token = keychain.get_token(cfg.base_url)
+    if not token:
+        raise AuthError("notoken", tr("faça login", "please sign in"))
+    return api.MoodleClient(cfg.base_url, token)
+
+
+def _read(cfg: Config, name: str) -> list:
+    try:
+        return json.loads((cfg.state_dir / name).read_text("utf-8"))
+    except (FileNotFoundError, ValueError):
+        return []
+
+
+def _write(cfg: Config, name: str, data) -> None:
+    cfg.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = cfg.state_dir / (name + ".tmp")
+    temp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+    os.replace(str(temp), str(cfg.state_dir / name))
+
+
+def _size(root: Path) -> int:
+    total = 0
+    for folder, _dirs, files in os.walk(str(root)):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(folder, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def status(cfg: Config, _data) -> dict:
+    overrides = dict(cfg.semesters)
+    stored, news = {}, []
+    database = cfg.state_dir / "state.db"
+    if database.exists():
+        with Store.snapshot(database) as store:
+            for course in store.courses():
+                items = store.items(course.id)
+                stored[course.id] = {
+                    "dir": str(cfg.root / course.dirname) if (cfg.root / course.dirname).is_dir() else "",
+                    "files": sum(1 for i in items if i.kind == "file" and i.status == "ok")}
+                # com "outras disciplinas" desligado, a tela mostra so as matriculadas
+                if cfg.others_enabled or course.id not in cfg.extra_ids:
+                    news.extend(store.recent_events(course.id, 40))
+    news.sort(key=lambda e: e.id, reverse=True)
+    courses = []
+    for c in _read(cfg, "courses.json"):
+        label = layout.semester_label(c, c.get("category"), overrides)
+        courses.append(dict(
+            id=c["id"], name=c["name"], semester=label, custom=c["id"] in overrides,
+            selected=c["id"] in cfg.course_ids, **stored.get(c["id"], {"dir": "", "files": 0})))
+    catalog = [dict(c, selected=c["id"] in cfg.extra_ids, **stored.get(c["id"], {"dir": ""}))
+               for c in _read(cfg, "catalog.json")]
+    last = _read(cfg, "last.json") or {}
+    return {
+        "url": cfg.base_url, "root": str(cfg.root), "language": cfg.language, "naming": cfg.naming,
+        "loggedIn": bool(keychain.get_token(cfg.base_url)),
+        "courses": courses, "catalog": catalog, "lastSync": last.get("at", ""),
+        "errors": last.get("errors", []),
+        "othersEnabled": cfg.others_enabled,
+        "bytes": _size(cfg.root),
+        "news": [{"id": e.id, "kind": e.kind, "course": e.course_name, "title": e.title,
+                  "path": str(cfg.root / e.relpath) if e.relpath else "", "at": e.created_at}
+                 for e in news[:60]],
+    }
+
+
+def courses(cfg: Config, _data) -> dict:
+    """Atualiza a lista de disciplinas em que o usuario esta matriculado."""
+    client = _client(cfg)
+    mine = client.courses(client.site_info()["userid"])
+    meta = {int(c["id"]): c for c in client.courses_by_field([int(c["id"]) for c in mine])} if mine else {}
+    known = _read(cfg, "courses.json")
+    rows = [{"id": int(c["id"]), "name": tree._name(c.get("fullname")) or str(c["id"]),
+             "startdate": int(c.get("startdate") or 0),
+             "category": tree._name(meta.get(int(c["id"]), {}).get("categoryname"))} for c in mine]
+    _write(cfg, "courses.json", sorted(rows, key=lambda r: r["name"].casefold()))
+    if not known:  # primeira vez: marca todas as minhas
+        cfg = dataclasses.replace(cfg, course_ids=tuple(r["id"] for r in rows), group=True)
+        config.save(cfg)
+    return {"count": len(rows)}
+
+
+def catalog(cfg: Config, _data) -> dict:
+    """Disciplinas abertas a visitantes sem senha, com contagem e tamanho."""
+    client = _client(cfg)
+    mine = {int(c["id"]) for c in client.courses(client.site_info()["userid"])}
+    candidates = [c for c in client.courses_by_field()
+                  if "guest" in c.get("enrollmentmethods", []) and int(c["id"]) not in mine]
+    rows = []
+    for index, course in enumerate(candidates, 1):
+        name = tree._name(course.get("fullname")) or str(course["id"])
+        emit({"progress": name, "i": index, "n": len(candidates)})
+        try:
+            if not client.guest_open(int(course["id"])):
+                continue
+            files = [f for s in client.contents(int(course["id"])) for m in s.get("modules") or []
+                     for f in m.get("contents") or [] if f.get("type") == "file"]
+        except (AuthError, ServiceUnavailable):
+            raise
+        except MoodleError:
+            continue
+        if not files:
+            continue  # nada para baixar: nao polui o catalogo nem cria pasta vazia
+        rows.append({"id": int(course["id"]), "name": name,
+                     "category": tree._name(course.get("categoryname")), "files": len(files),
+                     "mb": round(sum(f.get("filesize") or 0 for f in files) / 1048576, 1)})
+        time.sleep(0.2)
+    _write(cfg, "catalog.json", sorted(rows, key=lambda r: (r["category"], r["name"])))
+    listed = {r["id"] for r in rows}
+    config.save(dataclasses.replace(cfg, extra_ids=tuple(i for i in cfg.extra_ids if i in listed)))
+    return {"count": len(rows)}
+
+
+def _run_sync(cfg: Config, others: bool, restore: bool = False) -> dict:
+    result = sync.run(
+        cfg, _client(cfg), others=others, restore=restore,
+        progress=lambda i, n, name, extra: emit(dict(extra, progress=name, i=i, n=n)))
+    with Store(cfg.state_dir / "state.db") as store:
+        report.write_all(cfg, store)
+        pending = store.pending_events()
+        messages = notify.summarize(pending, set(result.first_sync_course_ids))
+        store.mark_notified([e.id for e in pending])
+    _write(cfg, "last.json", {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                              "errors": list(result.errors)})
+    return {"downloaded": result.downloaded, "events": len(result.events), "errors": list(result.errors),
+            "notifications": [{"title": t, "body": b} for t, b in messages]}
+
+
+def run_sync(cfg: Config, data: dict) -> dict:
+    return _run_sync(cfg, bool(data.get("others")) and cfg.others_enabled, bool(data.get("restore")))
+
+
+def _move_root(cfg: Config, new: Path) -> None:
+    """Leva o que o programa criou para a pasta nova (nunca sobrescreve)."""
+    database = cfg.state_dir / "state.db"
+    if not database.exists() or not cfg.root.is_dir():
+        return
+    with Store.snapshot(database) as store:
+        tops = sorted({c.dirname.split("/")[0] for c in store.courses()})
+    tops += ["_INDEX.html"]
+    present = [t for t in tops if (cfg.root / t).exists()]
+    clash = [t for t in present if (new / t).exists()]
+    if clash:
+        raise MoodleError("exists", tr("a pasta escolhida já tem: %s", "the chosen folder already has: %s")
+                          % ", ".join(clash))
+    new.mkdir(parents=True, exist_ok=True)
+    for name in present:
+        shutil.move(str(cfg.root / name), str(new / name))
+
+
+def settings(cfg: Config, data: dict) -> dict:
+    changes: dict = {}
+    for key in ("language", "naming"):
+        if key in data:
+            changes[key] = str(data[key])
+    if "url" in data:
+        address = str(data["url"]).strip()
+        if address and "://" not in address:
+            address = "https://" + address
+        try:
+            changes["base_url"] = config.validate_base_url(address)
+        except ValueError as error:
+            raise MoodleError("url", str(error))
+    if "others_enabled" in data:
+        changes["others_enabled"] = bool(data["others_enabled"])
+    if "selected" in data:
+        changes["course_ids"] = tuple(int(i) for i in data["selected"])
+        changes["group"] = True
+    if "extra" in data:
+        changes["extra_ids"] = tuple(int(i) for i in data["extra"])
+    if "semester" in data:
+        chosen = dict(cfg.semesters)
+        course_id, label = int(data["semester"][0]), str(data["semester"][1]).strip()
+        chosen.pop(course_id, None)
+        if label:
+            chosen[course_id] = label
+        changes["semesters"] = tuple(sorted(chosen.items()))
+    if "root" in data:
+        new = Path(data["root"]).expanduser().resolve()
+        old = cfg.root.resolve()
+        if new != old:
+            if old in new.parents:
+                raise MoodleError("inside", tr("escolha uma pasta fora da atual",
+                                               "choose a folder outside the current one"))
+            _move_root(cfg, new)
+            changes["root"] = new
+    config.save(dataclasses.replace(cfg, **changes))
+    return {}
+
+
+def run_update(_cfg_: Config, _data) -> dict:
+    return {"updated": update.check()}
+
+
+def login_url(cfg: Config, _data) -> dict:
+    if not cfg.base_url:
+        raise MoodleError("url", tr("informe o endereço do seu Moodle", "enter your Moodle address"))
+    passport = secrets.token_hex(16)
+    _write(cfg, "passport.json", {"value": passport, "at": time.time()})
+    config.save(cfg)
+    return {"url": auth.launch_url(cfg.base_url, passport, cfg.service, urlscheme="moodlesync")}
+
+
+def login_finish(cfg: Config, data: dict) -> dict:
+    pending = _read(cfg, "passport.json")
+    passport = ""
+    if isinstance(pending, dict) and time.time() - pending.get("at", 0) < LOGIN_WINDOW:
+        passport = pending.get("value", "")
+    if not passport:
+        raise AuthError("nopassport", tr("clique em Entrar de novo", "click Sign in again"))
+    try:
+        token = auth.parse_launch_token(data["url"], cfg.base_url, passport)
+    except ValueError as error:
+        raise AuthError("badtoken", str(error))
+    api.MoodleClient(cfg.base_url, token).site_info()
+    keychain.set_token(cfg.base_url, token)
+    (cfg.state_dir / "passport.json").unlink()
+    return {}
+
+
+def logout(cfg: Config, _data) -> dict:
+    keychain.delete_token(cfg.base_url)
+    return {}
+
+
+def renumber(cfg: Config, data: dict) -> dict:
+    moves = sync.renumber(cfg, int(data["course"]), apply=bool(data.get("apply")))
+    if data.get("apply"):
+        with Store(cfg.state_dir / "state.db") as store:
+            report.write_all(cfg, store)
+    return {"moves": [{"from": m.old_relpath, "to": m.new_relpath} for m in moves]}
+
+
+COMMANDS = {
+    "status": status, "courses": courses, "catalog": catalog, "sync": run_sync,
+    "settings": settings, "login-url": login_url, "login-finish": login_finish,
+    "logout": logout, "renumber": renumber, "update": run_update,
+}
+
+
+def main(argv: list | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    try:
+        raw = "" if sys.stdin.isatty() else sys.stdin.read()
+        data = json.loads(raw) if raw.strip() else {}
+        result = COMMANDS[args[0]](_cfg(), data)
+    except AuthError as error:
+        emit({"ok": False, "code": "auth", "error": str(error)})
+        return 3
+    except SyncLocked:
+        emit({"ok": False, "code": "busy", "error": tr("já há uma sincronização em andamento",
+                                                       "a sync is already running")})
+        return 1
+    except MoodleError as error:
+        emit({"ok": False, "code": error.code, "error": str(error)})
+        return 1
+    except Exception as error:  # o app mostra a mensagem em vez de fechar
+        emit({"ok": False, "code": "internal", "error": "%s: %s" % (type(error).__name__, error)})
+        return 1
+    emit(dict(result, ok=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
