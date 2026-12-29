@@ -19,6 +19,7 @@ class Config:
     extra_ids: tuple = ()            # disciplinas abertas a visitantes
     others_enabled: bool = False     # opcional: baixar disciplinas sem matricula
     semesters: tuple = ()            # ((course_id, rotulo), ...) escolhidos pelo usuario
+    term_start: str = ""             # "AAAA-MM" do 1o semestre do aluno; vazio = nomes da faculdade
 
 
 @dataclass(frozen=True)

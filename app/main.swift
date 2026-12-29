@@ -43,6 +43,7 @@ struct News: Decodable, Identifiable {
     let id: Int; let kind: String; let course: String; let title: String; let path: String; let at: String
 }
 struct Status: Decodable {
+    var termStart: String? = nil
     var url = ""; var root = ""; var language = "pt"; var naming = "title"; var loggedIn = false; var othersEnabled: Bool? = false
     var courses: [Course] = []; var catalog: [Course] = []; var news: [News] = []
     var lastSync = ""; var errors: [String] = []; var bytes: Int64? = 0
@@ -1044,9 +1045,56 @@ struct CourseRow: View {
         m.message = m.t("A pasta muda de lugar na próxima sincronização.", "The folder moves on the next sync.")
     }
     func semesters() -> [String] {
+        if let start = m.status.termStart, !start.isEmpty {
+            return (1...max(2, termNow(start) + 1)).map { m.t("\($0)º semestre", "Semester \($0)") }
+        }
         var all = Set(m.status.courses.compactMap { $0.semester })
         if all.isEmpty || all.contains(where: { $0.hasPrefix("M") }) { ["M1 S1", "M1 S2", "M2 S1", "M2 S2"].forEach { all.insert($0) } }
         return all.sorted()
+    }
+}
+
+// semestres do aluno: 6 meses cada, a partir do mes escolhido
+func termParts(_ start: String) -> (Int, Int)? {
+    let p = start.split(separator: "-").compactMap { Int($0) }
+    return p.count == 2 ? (p[0], p[1]) : nil
+}
+func termNow(_ start: String) -> Int {
+    guard let (year, month) = termParts(start) else { return 1 }
+    let now = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: Date())
+    return max(0, (now.year! - year) * 12 + now.month! - month) / 6 + 1
+}
+func monthText(_ month: Int, _ year: Int, _ language: String) -> String {
+    let f = DateFormatter(); f.locale = Locale(identifier: language == "en" ? "en_US" : "pt_BR")
+    return "\(f.shortStandaloneMonthSymbols[(month - 1) % 12].lowercased().replacingOccurrences(of: ".", with: "")) \(year)"
+}
+// "2º semestre" -> "fev 2027 – jul 2027"
+func termPeriod(_ label: String, _ start: String, _ language: String) -> String {
+    guard let (year, month) = termParts(start), let n = Int(label.filter { $0.isNumber }), label.lowercased().contains("semest"), n < 100 else { return "" }
+    let first = year * 12 + month - 1 + (n - 1) * 6, last = first + 5
+    return "\(monthText(first % 12 + 1, first / 12, language)) – \(monthText(last % 12 + 1, last / 12, language))"
+}
+
+struct TermMenu: View {
+    @ObservedObject var m: Model
+    var choices: [String] {  // inicios em fevereiro e agosto, do mais novo ao mais antigo
+        let now = Calendar(identifier: .gregorian).dateComponents([.year, .month], from: Date())
+        return (0..<6).flatMap { ["\(now.year! - $0)-08", "\(now.year! - $0)-02"] }
+            .filter { termParts($0).map { $0.0 * 12 + $0.1 <= now.year! * 12 + now.month! } ?? false }
+    }
+    func name(_ value: String) -> String { termParts(value).map { monthText($0.1, $0.0, m.status.language) } ?? value }
+    var body: some View {
+        let current = m.status.termStart ?? ""
+        Menu {
+            Section(m.t("Meu 1º semestre começou em", "My 1st semester started in")) {
+                ForEach(choices, id: \.self) { c in
+                    Button { m.set(["term_start": c]) } label: { if c == current { Label(name(c), systemImage: "checkmark") } else { Text(name(c)) } }
+                }
+            }
+            Button(m.t("Usar os nomes da faculdade", "Use the school's names")) { m.set(["term_start": ""]) }.disabled(current.isEmpty)
+        } label: {
+            Label(current.isEmpty ? m.t("Organizar por meus semestres", "Organize by my semesters") : m.t("1º semestre: \(name(current))", "1st semester: \(name(current))"), systemImage: "calendar")
+        }.fixedSize()
     }
 }
 
@@ -1057,7 +1105,10 @@ struct CoursesView: View {
         (other ? m.status.catalog : m.status.courses).filter { $0.matches(m.search) }
     }
     var groups: [(String, [Course])] {
-        Dictionary(grouping: list) { (other ? $0.category : $0.semester) ?? "—" }.sorted { $0.key < $1.key }
+        let all = Dictionary(grouping: list) { (other ? $0.category : $0.semester) ?? "—" }
+        // com semestres proprios, o mais recente vem primeiro
+        if !other && !(m.status.termStart ?? "").isEmpty { return all.sorted { $0.key.localizedStandardCompare($1.key) == .orderedDescending } }
+        return all.sorted { $0.key < $1.key }
     }
     var summary: String {
         let all = other ? m.status.catalog : m.status.courses
@@ -1073,6 +1124,7 @@ struct CoursesView: View {
                            subtitle: other ? m.t("Só as abertas a visitantes, sem senha e sem matrícula. Muitos pedidos saem da sua conta: confira as regras de TI da escola. ", "Only those open to guests, no password, no enrolment. Many requests come from your account: check the school IT rules. ") + summary : summary)
                 HStack(spacing: 8) {
                     SearchField(prompt: m.t("Disciplina ou professor…", "Course or teacher…"), text: $m.search).frame(maxWidth: 260)
+                    if !other { TermMenu(m: m) }
                     Spacer()
                     Menu {
                         Button(m.t("Marcar todas", "Check all")) { m.select(list.map { $0.id }, true, other: other) }
@@ -1104,7 +1156,15 @@ struct CoursesView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(groups, id: \.0) { group in
-                            Text(group.0.uppercased()).font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.top, 10)
+                            let start = other ? "" : (m.status.termStart ?? "")
+                            let period = termPeriod(group.0, start, m.status.language)
+                            let now = !start.isEmpty && Int(group.0.filter { $0.isNumber }) == termNow(start)
+                            HStack(spacing: 8) {
+                                Text(group.0.uppercased()).font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                                if !period.isEmpty { Text(period).font(.caption).foregroundStyle(.tertiary) }
+                                if now { Text(m.t("atual", "current")).font(.caption2.weight(.bold)).foregroundStyle(copper).padding(.horizontal, 7).padding(.vertical, 1).background(copper.opacity(0.14), in: Capsule()) }
+                                Text("\(group.1.count)").font(.caption).foregroundStyle(.tertiary)
+                            }.padding(.top, 10)
                             ForEach(group.1) { CourseRow(m: m, course: $0, other: other) }
                         }
                     }.padding([.horizontal, .bottom], 24)

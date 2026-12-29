@@ -635,6 +635,7 @@ def _run(cfg, client, store, dry_run, restore, moment, fixed_now, others, progre
     if wanted and (cfg.group or others):
         meta = {int(c["id"]): c for c in client.courses_by_field(wanted)}
     overrides = dict(cfg.semesters)
+    seen = layout.first_seen(cfg.state_dir, list(enrolled), save=not dry_run)
     jobs: list = []
     planner = ThreadPoolExecutor(max_workers=8)
     contents = {i: planner.submit(client.contents, i) for i in wanted
@@ -665,7 +666,8 @@ def _run(cfg, client, store, dry_run, restore, moment, fixed_now, others, progre
         folder = None
         if cfg.group:
             category = tree._name(meta.get(course_id, {}).get("categoryname"))
-            group = (layout.semester_label(course, category, overrides) if mine
+            group = (layout.semester_label(course, category, overrides, cfg.term_start,
+                                           seen.get(course_id, 0)) if mine
                      else category or tr("Sem categoria", "No category"))
             folder = "/".join((layout.my_folder() if mine else layout.others_folder(),
                                sanitize(group), sanitize(name, 120)))

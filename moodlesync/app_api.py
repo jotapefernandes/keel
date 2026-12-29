@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -118,8 +119,10 @@ def status(cfg: Config, _data) -> dict:
                     news.extend(store.recent_events(course.id, 40))
     news.sort(key=lambda e: e.id, reverse=True)
     courses = []
-    for c in _read(cfg, "courses.json"):
-        label = layout.semester_label(c, c.get("category"), overrides)
+    mine = _read(cfg, "courses.json")
+    seen = layout.first_seen(cfg.state_dir, [c["id"] for c in mine], save=False)
+    for c in mine:
+        label = layout.semester_label(c, c.get("category"), overrides, cfg.term_start, seen.get(c["id"], 0))
         courses.append(dict(
             id=c["id"], name=_shown(c["name"]), semester=label, custom=c["id"] in overrides,
             teachers=_teacher_names(c), selected=c["id"] in cfg.course_ids, **stored.get(c["id"], {"dir": "", "files": 0})))
@@ -128,6 +131,7 @@ def status(cfg: Config, _data) -> dict:
     last = _read(cfg, "last.json") or {}
     return {
         "url": cfg.base_url, "root": str(cfg.root), "language": cfg.language, "naming": cfg.naming,
+        "termStart": cfg.term_start,
         "loggedIn": bool(keychain.get_token(cfg.base_url)),
         "courses": courses, "catalog": catalog, "lastSync": last.get("at", ""),
         "errors": last.get("errors", []),
@@ -169,6 +173,7 @@ def courses(cfg: Config, _data) -> dict:
              "category": tree._name(meta.get(int(c["id"]), {}).get("categoryname")),
              "teachers": _teachers(meta.get(int(c["id"]), {}))} for c in mine]
     _write(cfg, "courses.json", sorted(rows, key=lambda r: r["name"].casefold()))
+    layout.first_seen(cfg.state_dir, [r["id"] for r in rows])
     cfg = _cfg()  # M4: nao desfaz ajustes feitos enquanto a lista era buscada
     if not known:  # primeira vez: marca todas as minhas
         cfg = dataclasses.replace(cfg, course_ids=tuple(r["id"] for r in rows), group=True)
@@ -338,7 +343,7 @@ def _move_root(cfg: Config, new: Path) -> None:
 def _forget_site(cfg: Config) -> None:
     """Troca de Moodle: apaga o token antigo e guarda o banco de lado. Os arquivos baixados ficam."""
     keychain.delete_token(cfg.base_url)
-    for name in ("courses.json", "catalog.json", "browse.json", "last.json", "passport.json"):
+    for name in ("courses.json", "catalog.json", "browse.json", "seen.json", "last.json", "passport.json"):
         try:
             (cfg.state_dir / name).unlink()
         except FileNotFoundError:
@@ -375,6 +380,13 @@ def settings(cfg: Config, data: dict) -> dict:
         if label:
             chosen[course_id] = label
         changes["semesters"] = tuple(sorted(chosen.items()))
+    if "term_start" in data:
+        value = str(data["term_start"])
+        if value and not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", value):
+            raise MoodleError("term", tr("data de semestre inválida", "invalid semester date"))
+        if value:  # marca as de hoje antes que o tempo passe
+            layout.first_seen(cfg.state_dir, [c["id"] for c in _read(cfg, "courses.json")])
+        changes["term_start"] = value
     if "root" in data:
         new = Path(data["root"]).expanduser().resolve()
         old = cfg.root.resolve()
