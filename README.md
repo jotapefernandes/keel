@@ -1,37 +1,86 @@
-# Keel
+<p align="center">
+  <img src="docs/banner.jpg" alt="Keel: seu Moodle em pastas, na ordem de estudo" width="100%">
+</p>
 
-App de macOS que baixa os materiais do seu Moodle para pastas numeradas, organizadas por semestre, avisa o que é novo e guarda as versões antigas e novas. Não é um produto oficial do Moodle nem de nenhuma escola.
+<p align="center">
+  <a href="#-instalar"><b>Instalar</b></a> ·
+  <a href="#-como-funciona"><b>Como funciona</b></a> ·
+  <a href="#-na-barra-de-menus"><b>Barra de menus</b></a> ·
+  <a href="#-privacidade-e-segurança"><b>Privacidade</b></a> ·
+  <a href="#english"><b>English</b></a>
+</p>
 
-*macOS app that downloads your Moodle course files into numbered folders by semester, tells you what is new and keeps old and new versions. Unofficial. Interface in Portuguese and English.*
+O Keel copia os materiais do seu Moodle para pastas numeradas, organizadas por semestre, avisa o que é novo e guarda as versões antigas. Não é um produto oficial do Moodle nem de nenhuma escola.
 
-## Instalar / Install
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/app-dark.png">
+    <img src="docs/app-light.png" alt="Tela inicial do Keel com o resumo e os últimos arquivos (dados de exemplo)" width="100%">
+  </picture>
+</p>
 
-macOS 14 ou mais novo. Cole no Terminal / paste into Terminal:
+## ✨ O que você ganha
+
+| Recurso | Como funciona |
+|---|---|
+| 📚 **Ordem de estudo** | Pastas e arquivos numerados como na página da disciplina. |
+| 🗓️ **Semestres** | Cada disciplina no seu lugar, e você pode trocar. |
+| 🔔 **Avisos** | Notificação de arquivo novo, versão nova e anúncio. |
+| 🗂️ **Nada se perde** | Arquivo alterado vira um segundo arquivo, marcado como versão nova. |
+| 🧭 **Linha do tempo** | Um índice com tudo, para abrir no navegador. |
+| 🌍 **Dois idiomas** | Português e inglês. |
+
+## 📥 Instalar
+
+Precisa do macOS 14 ou mais novo. Cole no Terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/jotapefernandes/keel/main/install.sh | bash
 ```
 
-Se faltarem as Command Line Tools da Apple, o instalador abre a janela delas; depois rode o comando de novo. O app é compilado no seu Mac e instalado em `~/Applications`.
+Se faltarem as Command Line Tools da Apple, o instalador abre a janela delas. Depois é só rodar o comando de novo. O app é compilado no seu Mac e instalado em `~/Applications`.
 
-## Usar / Use
-1. Informe o endereço do seu Moodle e clique em **Entrar no Moodle**; o login acontece numa janela do sistema. O Moodle precisa ter o serviço de aplicativo móvel ativado.
-2. Marque as disciplinas em **Minhas disciplinas** e baixe.
-3. **Outras disciplinas** vem desligada. Ligada, ela procura disciplinas abertas a visitantes sem senha, o que gera muitos pedidos ao servidor da sua escola: confira as regras de uso antes.
+## 🧭 Como funciona
 
-## Atualizações / Updates
-O app procura uma versão nova ao abrir e a cada 6 horas, compila no seu Mac e reabre. Dá para desligar em **Ajustes**. Atenção: atualizar sozinho significa executar o código que estiver publicado neste repositório.
+1. **Conecte.** Informe o endereço do seu Moodle e clique em **Entrar no Moodle**. O login acontece numa janela do sistema. O Moodle precisa ter o serviço de aplicativo móvel ativado.
+2. **Escolha.** Marque as disciplinas em **Minhas disciplinas**.
+3. **Sincronize.** À mão, ou sozinho enquanto o app estiver aberto.
 
-## Privacidade / Privacy
-O app só lê o Moodle. A senha é digitada no navegador; o token de acesso fica no Keychain do Mac. Nada é enviado a outro servidor, exceto a consulta de atualização ao GitHub.
+<details>
+<summary><b>Outras disciplinas (sem matrícula)</b></summary>
+<br>
+Vem desligada. Ligada, ela procura disciplinas abertas a visitantes sem senha, o que gera muitos pedidos ao servidor da sua escola: confira as regras de uso antes.
+</details>
 
-## Testes / Tests
+## 🧩 Na barra de menus
+
+<p align="center">
+  <img src="docs/menu.png" alt="Painel do Keel na barra de menus: claro, escuro e sincronizando (dados de exemplo)" width="100%">
+</p>
+
+<p align="center"><sub>O painel novo chega na próxima versão. As telas usam disciplinas inventadas.</sub></p>
+
+## 🔒 Privacidade e segurança
+
+- O app só lê o Moodle. O token de acesso fica no Keychain do Mac.
+- Nada é enviado a outro servidor, exceto a consulta de atualização ao GitHub.
+- O app procura versão nova ao abrir e a cada 6 horas, compila no seu Mac e reabre. Dá para desligar em **Ajustes**.
+- As atualizações automáticas pedem uma etiqueta assinada com a chave em `release_signers`. **A instalação pelo comando acima não tem essa garantia**: ela executa o que estiver neste repositório.
+
+## 🛠️ Desenvolvimento
+
 ```bash
 /usr/bin/python3 -m unittest
 ```
 
-## Versões assinadas / Signed releases
-A partir da 1.2.0 o app só se atualiza para versões assinadas com a chave em `release_signers`.
+---
+
+## English
+
+Keel is an unofficial macOS app that copies your Moodle course files into numbered folders by semester, tells you what is new and keeps old versions. Interface in Portuguese and English. Requires macOS 14+ and a Moodle with the mobile app service enabled.
+
+Install with the command in [Instalar](#-instalar): the app is built on your own Mac. Automatic updates require a signed tag; the one-line installer does not, so it runs whatever is in this repository.
 
 ## Licença / License
+
 [MIT](LICENSE)
