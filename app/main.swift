@@ -390,12 +390,23 @@ final class Model: ObservableObject {
 
 // MARK: - Identidade Keel
 
+private func tone(_ light: (Double, Double, Double), _ dark: (Double, Double, Double)) -> Color {
+    Color(nsColor: NSColor(name: nil) { a in
+        let c = a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1)
+    })
+}
+
 // cobre: mais escuro no modo claro (contraste), mais claro no escuro
-let copper = Color(nsColor: NSColor(name: nil) { a in
-    a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        ? NSColor(srgbRed: 0.902, green: 0.510, blue: 0.349, alpha: 1)
-        : NSColor(srgbRed: 0.706, green: 0.294, blue: 0.153, alpha: 1)
-})
+let copper = tone((0.706, 0.294, 0.153), (0.902, 0.510, 0.349))
+let canvas = tone((0.975, 0.962, 0.950), (0.105, 0.098, 0.110))
+let surface = tone((1.0, 1.0, 1.0), (0.150, 0.141, 0.157))
+let teal = tone((0.055, 0.455, 0.455), (0.353, 0.753, 0.733))
+let indigo = tone((0.310, 0.310, 0.690), (0.604, 0.604, 0.941))
+let gold = tone((0.620, 0.420, 0.020), (0.929, 0.737, 0.333))
+let rose = tone((0.690, 0.220, 0.380), (0.929, 0.502, 0.639))
+let leaf = tone((0.200, 0.480, 0.220), (0.510, 0.780, 0.480))
+let tileColors = [copper, teal, indigo, gold, rose, leaf]
 
 // ilustracoes que vao dentro do app: calm, offline, done
 struct Art: View {
@@ -403,143 +414,337 @@ struct Art: View {
     var body: some View {
         if let url = Bundle.main.url(forResource: name, withExtension: "png"), let image = NSImage(contentsOf: url) {
             Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
-                .frame(width: size, height: size * 0.85).frame(maxWidth: .infinity).accessibilityHidden(true)
+                .frame(width: size, height: size * 0.85).accessibilityHidden(true)
         }
     }
 }
 
 // MARK: - Componentes
 
-final class Toggler: ObservableObject { @Published var on = false }
+struct CardStyle: ViewModifier {
+    var padding: CGFloat = 16
+    func body(content: Content) -> some View {
+        content.padding(padding).frame(maxWidth: .infinity, alignment: .leading)
+            .background(surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.primary.opacity(0.07)))
+            .shadow(color: .black.opacity(0.06), radius: 8, y: 3)
+    }
+}
+extension View {
+    func card(padding: CGFloat = 16) -> some View { modifier(CardStyle(padding: padding)) }
+}
 
-struct Info: View {
-    let text: String
-    @StateObject private var shown = Toggler()
-    init(_ text: String) { self.text = text }
+struct IconTile: View {
+    let symbol: String; let color: Color; var size: CGFloat = 36
     var body: some View {
-        Button { shown.on.toggle() } label: { Image(systemName: "info.circle").foregroundStyle(.secondary) }
-            .buttonStyle(.plain).help(text)
-            .popover(isPresented: $shown.on) { Text(text).padding(14).frame(width: 280).fixedSize(horizontal: false, vertical: true) }
+        Image(systemName: symbol).font(.system(size: size * 0.45, weight: .semibold)).foregroundStyle(color)
+            .frame(width: size, height: size)
+            .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
-struct Title: View {
-    let text: String; let info: String
-    var body: some View { HStack { Text(text).font(.title2.bold()); Info(info) } }
+struct PageHeader: View {
+    let title: String; let subtitle: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 26, weight: .bold))
+            Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+        }
+    }
 }
 
-struct HomeView: View {
-    @ObservedObject var m: Model
-    @AppStorage("address") private var address = ""
+struct SearchField: View {
+    let prompt: String; @Binding var text: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Title(text: m.t("Início", "Home"), info: m.t("Resumo e atalhos. O app só baixa e nunca envia nada ao Moodle.", "Summary and shortcuts. The app only downloads and never uploads anything."))
-            if !m.loaded {
-                HStack { ProgressView().controlSize(.small); Text(m.t("Carregando…", "Loading…")).foregroundStyle(.secondary) }
-            } else if !m.status.loggedIn {
-                Art(name: "done", size: 150)
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(m.t("Conecte sua conta", "Connect your account")).font(.headline)
-                        HStack {
-                            TextField(m.t("Endereço do seu Moodle (ex.: moodle.escola.edu)", "Your Moodle address (e.g. moodle.school.edu)"), text: $address)
-                                .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
-                                .onSubmit { m.set(["url": address]) }
-                            Button(m.t("Salvar", "Save")) { m.set(["url": address]) }.disabled(address.isEmpty || m.busy)
-                            Info(m.t("O endereço que aparece no navegador na página inicial do Moodle.", "The address your browser shows on Moodle's front page."))
-                        }
-                        .onAppear { address = m.status.url }
-                        HStack {
-                            Button(m.t("Entrar no Moodle", "Sign in to Moodle")) { m.login() }.buttonStyle(.borderedProminent).disabled(m.status.url.isEmpty)
-                            Info(m.t("Abre uma janela de login do próprio sistema. O app não vê sua senha; o acesso fica no Keychain do Mac.", "Opens a system sign-in window. The app never sees your password; access is kept in the Mac Keychain."))
-                        }
-                        DisclosureGroup(m.t("A janela não funcionou?", "Window not working?")) {
-                            HStack {
-                                Button(m.t("1. Entrar no navegador", "1. Sign in in the browser")) {
-                                    if let u = URL(string: m.status.url + "/login/index.php") { NSWorkspace.shared.open(u) }
-                                }
-                                Button(m.t("2. Conectar o app", "2. Connect the app")) { m.loginInBrowser() }
-                                Info(m.t("Menos seguro: outro app instalado poderia interceptar o retorno.", "Less safe: another installed app could intercept the reply."))
-                            }.disabled(m.status.url.isEmpty)
-                        }
-                    }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            if m.status.loggedIn {
-            HStack(spacing: 12) {
-                Button { m.sync() } label: { Label(m.t("Sincronizar agora", "Sync now"), systemImage: "arrow.clockwise") }
-                    .buttonStyle(.borderedProminent).disabled(m.busy || !m.status.loggedIn)
-                Info(m.t("Busca o que há de novo nas suas disciplinas marcadas.", "Fetches what is new in your checked courses."))
-                Button { m.open(m.status.root) } label: { Label(m.t("Abrir pasta", "Open folder"), systemImage: "folder") }
-                Button { m.open(m.status.root + "/_INDEX.html") } label: { Label(m.t("Linha do tempo", "Timeline"), systemImage: "list.number") }
-                Info(m.t("Página com tudo numerado na ordem de estudo, com o que é novo destacado.", "Page with everything numbered in study order, new items highlighted."))
-            }
-            Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 6) {
-                GridRow { Text(m.t("Pasta", "Folder")).foregroundStyle(.secondary); Text(m.status.root).textSelection(.enabled) }
-                GridRow { Text(m.t("Espaço ocupado", "Disk space used")).foregroundStyle(.secondary); Text(bytesText(m.status.bytes ?? 0)) }
-                GridRow { Text(m.t("Última sincronização", "Last sync")).foregroundStyle(.secondary); Text(m.status.lastSync.isEmpty ? "—" : localDate(m.status.lastSync)) }
-                GridRow { Text(m.t("Minhas disciplinas", "My courses")).foregroundStyle(.secondary); Text("\(m.status.courses.filter { $0.selected }.count)") }
-                if m.status.othersEnabled == true { GridRow { Text(m.t("Outras marcadas", "Other checked")).foregroundStyle(.secondary); Text("\(m.status.catalog.filter { $0.selected }.count)") } }
-            }
-            }
-            if !m.status.errors.isEmpty {
-                HStack { Text(m.t("Problemas na última vez", "Issues last time")).font(.headline); Info(m.t("O app tenta de novo na próxima sincronização.", "The app retries on the next sync."))
-                    Button(m.t("Copiar", "Copy")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(m.status.errors.joined(separator: "\n"), forType: .string) } }
-                ScrollView { VStack(alignment: .leading) { ForEach(m.status.errors, id: \.self) { Text("• " + $0).font(.callout) } }.frame(maxWidth: .infinity, alignment: .leading) }
-            }
-            if m.loaded && m.status.loggedIn && m.status.errors.isEmpty && !m.busy {
-                Spacer(minLength: 0)
-                if m.offline {
-                    Art(name: "offline", size: 160)
-                    Text(m.t("Sem acesso ao Moodle. A VPN está ligada?", "Can't reach Moodle. Is the VPN on?")).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                    Button(m.t("Tentar de novo", "Try again")) { m.sync() }.frame(maxWidth: .infinity)
-                } else if !m.status.lastSync.isEmpty {
-                    Art(name: "done", size: 160)
-                }
-            }
-            Spacer()
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(prompt, text: $text).textFieldStyle(.plain)
+            if !text.isEmpty { Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary) }
         }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(surface, in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
+    }
+}
+
+struct Empty: View {
+    let art: String; let title: String; let text: String
+    var body: some View {
+        VStack(spacing: 8) {
+            Art(name: art, size: 190)
+            Text(title).font(.title3.weight(.semibold))
+            Text(text).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 340)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 func bytesText(_ value: Int64) -> String { ByteCountFormatter.string(fromByteCount: value, countStyle: .file) }
 
+func appLocale() -> Locale { Locale(identifier: UserDefaults.standard.string(forKey: "language") == "en" ? "en_GB" : "pt_BR") }
+func parseDate(_ iso: String) -> Date? { ISO8601DateFormatter().date(from: iso) }
+
 func localDate(_ iso: String) -> String {
-    guard let d = ISO8601DateFormatter().date(from: iso) else { return iso }
-    let english = UserDefaults.standard.string(forKey: "language") == "en"
-    return d.formatted(.dateTime.day().month(.abbreviated).year().hour().minute().locale(Locale(identifier: english ? "en_GB" : "pt_BR")))
+    guard let d = parseDate(iso) else { return iso }
+    return d.formatted(.dateTime.day().month(.abbreviated).year().hour().minute().locale(appLocale()))
 }
+
+func relativeDate(_ iso: String) -> String {
+    guard let d = parseDate(iso) else { return iso }
+    if abs(d.timeIntervalSinceNow) < 60 { return UserDefaults.standard.string(forKey: "language") == "en" ? "just now" : "agora há pouco" }
+    let f = RelativeDateTimeFormatter(); f.locale = appLocale(); f.unitsStyle = .full
+    return f.localizedString(for: d, relativeTo: Date())
+}
+
+// "Nome da disciplina (M1-IT-005-R)" -> nome e codigo separados
+func splitName(_ name: String) -> (String, String) {
+    guard name.hasSuffix(")"), let open = name.lastIndex(of: "(") else { return (name, "") }
+    let title = String(name[..<open]).trimmingCharacters(in: .whitespaces)
+    let code = String(name[name.index(after: open)..<name.index(before: name.endIndex)])
+    return title.isEmpty ? (name, "") : (title, code)
+}
+
+struct Monogram: View {
+    let id: Int; let name: String
+    var body: some View {
+        let words = name.split { !$0.isLetter && !$0.isNumber }.filter { $0.count > 2 }
+        let letters = words.prefix(2).compactMap { $0.first }.map { String($0) }.joined().uppercased()
+        let color = tileColors[abs(id) % tileColors.count]
+        Text(letters.isEmpty ? "?" : letters).font(.system(size: 14, weight: .bold)).foregroundStyle(color)
+            .frame(width: 40, height: 40)
+            .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+func newsSymbol(_ n: News) -> String {
+    if n.kind == "announcement" { return "megaphone.fill" }
+    if n.kind == "removed" { return "trash.fill" }
+    if n.kind == "failed" { return "exclamationmark.triangle.fill" }
+    switch URL(fileURLWithPath: n.path).pathExtension.lowercased() {
+    case "pdf": return "doc.richtext.fill"
+    case "ppt", "pptx", "key", "odp": return "rectangle.on.rectangle.angled"
+    case "xls", "xlsx", "csv", "ods": return "tablecells.fill"
+    case "zip", "gz", "tar", "rar", "7z": return "doc.zipper"
+    case "mp4", "mov", "m4v": return "play.rectangle.fill"
+    case "png", "jpg", "jpeg": return "photo.fill"
+    case "webloc": return "link"
+    case "py", "java", "c", "cpp", "m", "ipynb": return "chevron.left.forwardslash.chevron.right"
+    default: return "doc.fill"
+    }
+}
+
+struct NewsRow: View {
+    @ObservedObject var m: Model
+    let item: News
+    var body: some View {
+        Button { m.open(item.path) } label: {
+            HStack(spacing: 12) {
+                IconTile(symbol: newsSymbol(item), color: item.kind == "updated" ? rose : item.kind == "failed" ? gold : copper)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    Text(splitName(item.course).0 + " · " + relativeDate(item.at)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if item.kind == "updated" {
+                    Text(m.t("VERSÃO NOVA", "NEW VERSION")).font(.system(size: 9, weight: .bold)).foregroundStyle(rose)
+                        .padding(.horizontal, 7).padding(.vertical, 3).background(rose.opacity(0.14), in: Capsule())
+                }
+                if !item.path.isEmpty { Image(systemName: "arrow.up.right").font(.caption).foregroundStyle(.tertiary) }
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(item.path.isEmpty)
+        .help(localDate(item.at))
+        .contextMenu {
+            if !item.path.isEmpty { Button(m.t("Mostrar no Finder", "Show in Finder")) { m.reveal(item.path) } }
+        }
+    }
+}
+
+// MARK: - Inicio
+
+struct ConnectView: View {
+    @ObservedObject var m: Model
+    @AppStorage("address") private var address = ""
+    var body: some View {
+        VStack(spacing: 18) {
+            Art(name: "done", size: 170)
+            VStack(spacing: 6) {
+                Text(m.t("Oi! Vamos conectar seu Moodle", "Hi! Let's connect your Moodle")).font(.system(size: 26, weight: .bold))
+                Text(m.t("Dois passos, e os arquivos das suas disciplinas passam a chegar sozinhos.", "Two steps, and your course files start arriving on their own.")).foregroundStyle(.secondary)
+            }.multilineTextAlignment(.center)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    IconTile(symbol: "1.circle.fill", color: copper)
+                    TextField(m.t("Endereço do Moodle (ex.: moodle.escola.edu)", "Moodle address (e.g. moodle.school.edu)"), text: $address)
+                        .textFieldStyle(.roundedBorder).onSubmit { m.set(["url": address]) }
+                    Button(m.t("Salvar", "Save")) { m.set(["url": address]) }.disabled(address.isEmpty || m.busy)
+                }
+                HStack(spacing: 10) {
+                    IconTile(symbol: "2.circle.fill", color: teal)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(m.t("Entre com sua conta", "Sign in with your account"))
+                        Text(m.t("O app não vê sua senha. O acesso fica no Keychain do Mac.", "The app never sees your password. Access is kept in the Mac Keychain.")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(m.t("Entrar no Moodle", "Sign in to Moodle")) { m.login() }.buttonStyle(.borderedProminent).controlSize(.large).disabled(m.status.url.isEmpty)
+                }
+                DisclosureGroup(m.t("A janela não funcionou?", "Window not working?")) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Button(m.t("1. Entrar no navegador", "1. Sign in in the browser")) {
+                                if let u = URL(string: m.status.url + "/login/index.php") { NSWorkspace.shared.open(u) }
+                            }
+                            Button(m.t("2. Conectar o app", "2. Connect the app")) { m.loginInBrowser() }
+                        }.disabled(m.status.url.isEmpty)
+                        Text(m.t("Menos seguro: outro app instalado poderia interceptar o retorno.", "Less safe: another installed app could intercept the reply.")).font(.caption).foregroundStyle(.secondary)
+                    }.padding(.top, 6)
+                }.font(.callout)
+            }.card(padding: 20).frame(maxWidth: 520)
+        }
+        .frame(maxWidth: .infinity).padding(.top, 8)
+        .onAppear { address = m.status.url }
+    }
+}
+
+struct Stat: View {
+    let symbol: String; let color: Color; let value: String; let label: String
+    var body: some View {
+        HStack(spacing: 10) {
+            IconTile(symbol: symbol, color: color)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(value).font(.system(size: 18, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6)
+                Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }.card(padding: 12)
+    }
+}
+
+struct HomeView: View {
+    @ObservedObject var m: Model
+    var greeting: String {
+        let h = Calendar.current.component(.hour, from: Date())
+        return h >= 5 && h < 12 ? m.t("Bom dia!", "Good morning!") : h >= 12 && h < 18 ? m.t("Boa tarde!", "Good afternoon!") : m.t("Boa noite!", "Good evening!")
+    }
+    var headline: String {
+        if m.busy { return m.t("Trabalhando nisso…", "Working on it…") }
+        if m.offline { return m.t("Não consegui falar com o Moodle. A VPN está ligada?", "I couldn't reach Moodle. Is the VPN on?") }
+        if !m.status.errors.isEmpty { return m.t("Quase tudo certo. Veja os avisos abaixo.", "Almost there. See the notes below.") }
+        if m.unseen > 0 { return m.unseen == 1 ? m.t("Chegou 1 novidade para você.", "1 new item for you.") : m.t("Chegaram \(m.unseen) novidades para você.", "\(m.unseen) new items for you.") }
+        return m.status.lastSync.isEmpty ? m.t("Pronto para a primeira sincronização.", "Ready for the first sync.") : m.t("Suas disciplinas estão em dia.", "Your courses are up to date.")
+    }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if !m.loaded {
+                    HStack { ProgressView().controlSize(.small); Text(m.t("Carregando…", "Loading…")).foregroundStyle(.secondary) }.padding(.top, 40).frame(maxWidth: .infinity)
+                } else if !m.status.loggedIn {
+                    ConnectView(m: m)
+                } else {
+                    hero
+                    HStack(spacing: 12) {
+                        Stat(symbol: "graduationcap.fill", color: indigo, value: "\(m.status.courses.filter { $0.selected }.count)", label: m.t("disciplinas", "courses"))
+                        Stat(symbol: "internaldrive.fill", color: teal, value: bytesText(m.status.bytes ?? 0), label: m.t("no seu Mac", "on your Mac"))
+                        Stat(symbol: "clock.fill", color: gold, value: m.status.lastSync.isEmpty ? "—" : relativeDate(m.status.lastSync), label: m.t("última sincronização", "last sync"))
+                    }
+                    if !m.status.errors.isEmpty { issues }
+                    if !m.status.news.isEmpty { recent }
+                }
+            }.padding(24)
+        }
+    }
+    var hero: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(greeting).font(.system(size: 30, weight: .heavy))
+                Text(headline).font(.title3).opacity(0.92).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button { m.sync() } label: {
+                        Label(m.offline ? m.t("Tentar de novo", "Try again") : m.t("Sincronizar agora", "Sync now"), systemImage: "arrow.clockwise")
+                            .fontWeight(.semibold).padding(.horizontal, 16).padding(.vertical, 9)
+                            .foregroundStyle(Color(red: 0.55, green: 0.20, blue: 0.10)).background(.white, in: Capsule())
+                    }.buttonStyle(.plain).disabled(m.busy).opacity(m.busy ? 0.6 : 1)
+                    ghost(m.t("Pasta", "Folder"), "folder.fill") { m.open(m.status.root) }.help(m.status.root)
+                    ghost(m.t("Linha do tempo", "Timeline"), "list.number") { m.open(m.status.root + "/_INDEX.html") }
+                        .help(m.t("Tudo numerado na ordem de estudo", "Everything numbered in study order"))
+                }.padding(.top, 4)
+            }
+            Spacer(minLength: 0)
+            Art(name: m.offline ? "offline" : "done", size: 130)
+        }
+        .foregroundStyle(.white).padding(22)
+        .background(LinearGradient(colors: [Color(red: 0.66, green: 0.26, blue: 0.14), Color(red: 0.36, green: 0.14, blue: 0.20), Color(red: 0.17, green: 0.13, blue: 0.27)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+    }
+    func ghost(_ text: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(text, systemImage: symbol).padding(.horizontal, 13).padding(.vertical, 9)
+                .background(.white.opacity(0.16), in: Capsule())
+        }.buttonStyle(.plain)
+    }
+    var issues: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(m.t("Avisos da última vez", "Notes from last time"), systemImage: "exclamationmark.triangle.fill").font(.headline).foregroundStyle(gold)
+                Spacer()
+                Button(m.t("Copiar", "Copy")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(m.status.errors.joined(separator: "\n"), forType: .string) }
+            }
+            ForEach(Array(m.status.errors.prefix(6).enumerated()), id: \.offset) { Text("• " + $0.element).font(.callout).textSelection(.enabled) }
+            Text(m.t("O app tenta de novo na próxima sincronização.", "The app retries on the next sync.")).font(.caption).foregroundStyle(.secondary)
+        }.card()
+    }
+    var recent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(m.t("Chegou por último", "Latest arrivals")).font(.headline)
+                Spacer()
+                Button(m.t("Ver tudo", "See all")) { m.page = .news }.buttonStyle(.plain).foregroundStyle(copper)
+            }
+            ForEach(Array(m.status.news.prefix(4))) { NewsRow(m: m, item: $0) }
+        }.card()
+    }
+}
+
+// MARK: - Disciplinas
 
 struct CourseRow: View {
     @ObservedObject var m: Model
     let course: Course; let other: Bool
     var body: some View {
-        HStack {
-            Toggle("", isOn: Binding(get: { course.selected }, set: { m.select(course, $0, other: other) })).labelsHidden()
-            VStack(alignment: .leading) {
-                Text(course.name)
-                Text(other ? "\(course.files ?? 0) \(m.t("arquivos", "files")) · \(String(format: "%.1f", course.mb ?? 0)) MB"
-                           : "\(course.files ?? 0) \(m.t("arquivos baixados", "files downloaded"))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
+        let (title, code) = splitName(course.name)
+        let detail = other ? "\(course.files ?? 0) \(m.t("arquivos", "files")) · \(String(format: "%.1f", course.mb ?? 0)) MB"
+                           : "\(course.files ?? 0) \(m.t("arquivos baixados", "files downloaded"))"
+        HStack(spacing: 12) {
+            Monogram(id: course.id, name: title).saturation(course.selected ? 1 : 0)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).fontWeight(.semibold).lineLimit(2)
+                Text(code.isEmpty ? detail : "\(code) · \(detail)").font(.caption).foregroundStyle(.secondary)
+            }.opacity(course.selected ? 1 : 0.65)
+            Spacer(minLength: 8)
+            Button { m.open(course.dir) } label: { Image(systemName: "folder.fill") }
+                .buttonStyle(.borderless).disabled(course.dir.isEmpty)
+                .help(course.dir.isEmpty ? m.t("Sem arquivos baixados, por isso não há pasta", "No downloaded files, so there is no folder") : m.t("Abrir pasta", "Open folder"))
             if !other {
                 Menu {
-                    ForEach(semesters(), id: \.self) { s in
-                        Button { m.set(["semester": [course.id, s]]); m.message = m.t("A pasta muda de lugar na próxima sincronização.", "The folder moves on the next sync.") } label: {
-                            if course.semester == s { Label(s, systemImage: "checkmark") } else { Text(s) }
+                    Menu(m.t("Semestre", "Semester")) {
+                        ForEach(semesters(), id: \.self) { s in
+                            Button { semester(s) } label: { if course.semester == s { Label(s, systemImage: "checkmark") } else { Text(s) } }
                         }
+                        Divider()
+                        Button(m.t("Automático", "Automatic")) { semester("") }
                     }
-                    Divider()
-                    Button(m.t("Automático", "Automatic")) { m.set(["semester": [course.id, ""]]) }
-                    Divider()
                     Button(m.t("Renumerar arquivos…", "Renumber files…")) { m.previewRenumber(course) }
-                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24)
                     .help(m.t("Trocar semestre ou renumerar", "Change semester or renumber"))
             }
-            Button { m.open(course.dir) } label: { Image(systemName: "folder") }.buttonStyle(.borderless).disabled(course.dir.isEmpty)
-                .help(course.dir.isEmpty ? m.t("Sem arquivos baixados, por isso não há pasta", "No downloaded files, so there is no folder") : m.t("Abrir pasta", "Open folder"))
-        }
+            Toggle(course.name, isOn: Binding(get: { course.selected }, set: { m.select(course, $0, other: other) }))
+                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+        }.card(padding: 12)
+    }
+    func semester(_ s: String) {
+        m.set(["semester": [course.id, s]])
+        m.message = m.t("A pasta muda de lugar na próxima sincronização.", "The folder moves on the next sync.")
     }
     func semesters() -> [String] {
         var all = Set(m.status.courses.compactMap { $0.semester })
@@ -557,159 +762,168 @@ struct CoursesView: View {
     var groups: [(String, [Course])] {
         Dictionary(grouping: list) { (other ? $0.category : $0.semester) ?? "—" }.sorted { $0.key < $1.key }
     }
+    var summary: String {
+        let all = other ? m.status.catalog : m.status.courses
+        let chosen = all.filter { $0.selected }
+        let base = m.t("\(chosen.count) de \(all.count) sendo baixadas", "\(chosen.count) of \(all.count) being downloaded")
+        return other ? base + " · \(Int(chosen.reduce(0) { $0 + ($1.mb ?? 0) })) MB" : base
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if other {
-                Title(text: m.t("Outras disciplinas", "Other courses"), info: m.t("Só disciplinas que a escola deixa abertas a visitantes, sem senha. O app não faz matrícula. Baixar muitas de uma vez gera muitos pedidos na sua conta: confira as regras de TI da escola.", "Only courses the school leaves open to guests, without password. The app never enrols you. Downloading many at once sends many requests from your account: check the school IT rules."))
-            } else {
-                Title(text: m.t("Minhas disciplinas", "My courses"), info: m.t("Marque o que quer baixar. O semestre vem da categoria do Moodle ou da data de início; se estiver errado, troque no botão ⋯.", "Check what to download. The semester comes from the Moodle category or start date; if wrong, change it with ⋯."))
-            }
-            HStack {
-                TextField(m.t("Buscar…", "Search…"), text: $m.search).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-                if !other { Text("\(m.status.courses.filter { $0.selected }.count)/\(m.status.courses.count)").font(.callout).foregroundStyle(.secondary).help(m.t("Marcadas / total", "Checked / total")) }
-                Spacer()
-                Button(other ? m.t("Procurar de novo", "Search again") : m.t("Atualizar lista", "Refresh list")) { other ? m.refreshCatalog() : m.refreshCourses() }.disabled(m.busy)
-                Button(m.t("Marcar todas", "Check all")) { m.select(list.map { $0.id }, true, other: other) }
-                Button(m.t("Nenhuma", "None")) { m.select(list.map { $0.id }, false, other: other) }
-                Button(m.t("Baixar marcadas", "Download checked")) { m.sync(others: other) }.buttonStyle(.borderedProminent).disabled(m.busy || !m.status.loggedIn)
-            }
-            if other {
-                let chosen = m.status.catalog.filter { $0.selected }
-                Text("\(chosen.count) \(m.t("marcadas", "checked")) · \(Int(chosen.reduce(0) { $0 + ($1.mb ?? 0) })) MB").font(.callout).foregroundStyle(.secondary)
-            }
+            VStack(alignment: .leading, spacing: 12) {
+                PageHeader(title: other ? m.t("Outras disciplinas", "Other courses") : m.t("Minhas disciplinas", "My courses"),
+                           subtitle: other ? m.t("Só as abertas a visitantes, sem senha e sem matrícula. Muitos pedidos saem da sua conta: confira as regras de TI da escola. ", "Only those open to guests, no password, no enrolment. Many requests come from your account: check the school IT rules. ") + summary : summary)
+                HStack(spacing: 8) {
+                    SearchField(prompt: m.t("Buscar disciplina…", "Search courses…"), text: $m.search).frame(maxWidth: 260)
+                    Spacer()
+                    Menu {
+                        Button(m.t("Marcar todas", "Check all")) { m.select(list.map { $0.id }, true, other: other) }
+                        Button(m.t("Desmarcar todas", "Uncheck all")) { m.select(list.map { $0.id }, false, other: other) }
+                        Divider()
+                        Button(other ? m.t("Procurar de novo", "Search again") : m.t("Atualizar lista", "Refresh list")) { other ? m.refreshCatalog() : m.refreshCourses() }.disabled(m.busy)
+                    } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                    Button { m.sync(others: other) } label: { Label(m.t("Baixar marcadas", "Download checked"), systemImage: "arrow.down.circle.fill") }
+                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(m.busy || !m.status.loggedIn)
+                }
+            }.padding([.horizontal, .top], 24)
             if list.isEmpty {
-                Text(other ? m.t("Clique em \"Procurar de novo\" para montar o catálogo.", "Click \"Search again\" to build the catalogue.") : m.t("Nenhuma disciplina. Clique em \"Atualizar lista\".", "No courses. Click \"Refresh list\".")).foregroundStyle(.secondary)
-                Spacer()
-            } else {
-                List {
-                    ForEach(groups, id: \.0) { group in
-                        Section(group.0) { ForEach(group.1) { CourseRow(m: m, course: $0, other: other) } }
+                VStack {
+                    Empty(art: "calm", title: m.t("Nada por aqui", "Nothing here"),
+                          text: !m.search.isEmpty ? m.t("Nenhuma disciplina com esse nome.", "No course with that name.")
+                              : other ? m.t("Procure as disciplinas abertas da escola.", "Look for the school's open courses.") : m.t("Atualize a lista para buscar suas disciplinas.", "Refresh the list to fetch your courses."))
+                    if m.search.isEmpty {
+                        Button(other ? m.t("Procurar", "Search") : m.t("Atualizar lista", "Refresh list")) { other ? m.refreshCatalog() : m.refreshCourses() }.disabled(m.busy).padding(.bottom, 24)
                     }
+                }
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(groups, id: \.0) { group in
+                            Text(group.0.uppercased()).font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.top, 10)
+                            ForEach(group.1) { CourseRow(m: m, course: $0, other: other) }
+                        }
+                    }.padding([.horizontal, .bottom], 24)
                 }
             }
         }
     }
 }
 
+// MARK: - Novidades
+
 struct NewsView: View {
     @ObservedObject var m: Model
+    var list: [News] { m.status.news.filter { m.search.isEmpty || ($0.title + " " + $0.course).localizedCaseInsensitiveContains(m.search) } }
+    var days: [(Date, [News])] {
+        Dictionary(grouping: list) { Calendar.current.startOfDay(for: parseDate($0.at) ?? .distantPast) }.sorted { $0.key > $1.key }
+    }
+    func dayName(_ d: Date) -> String {
+        if Calendar.current.isDateInToday(d) { return m.t("HOJE", "TODAY") }
+        if Calendar.current.isDateInYesterday(d) { return m.t("ONTEM", "YESTERDAY") }
+        return d.formatted(.dateTime.weekday(.wide).day().month(.wide).locale(appLocale())).uppercased()
+    }
     var body: some View {
-        VStack(alignment: .leading) {
-            Title(text: m.t("Novidades", "News"), info: m.t("Quando um arquivo muda, o antigo continua lá e o novo ganha \"VERSÃO NOVA\" no nome e uma etiqueta vermelha no Finder.", "When a file changes, the old one stays and the new one gets \"NEW VERSION\" in its name and a red Finder tag."))
-            if m.status.news.isEmpty {
-                Spacer()
-                Art(name: "calm", size: 220)
-                Text(m.t("Nada de novo por enquanto.", "Nothing new yet.")).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-                Spacer()
-            }
-            else {
-                TextField(m.t("Buscar…", "Search…"), text: $m.search).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-                List(m.status.news.filter { m.search.isEmpty || ($0.title + " " + $0.course).localizedCaseInsensitiveContains(m.search) }) { n in
-                    HStack {
-                        Image(systemName: n.kind == "updated" ? "doc.badge.arrow.up" : n.kind == "announcement" ? "megaphone" : n.kind == "removed" ? "trash" : n.kind == "failed" ? "exclamationmark.triangle" : "doc.badge.plus")
-                            .foregroundStyle(n.kind == "updated" ? Color.red : copper)
-                        VStack(alignment: .leading) {
-                            Text(n.title + (n.kind == "updated" ? "  · " + m.t("VERSÃO NOVA", "NEW VERSION") : ""))
-                            Text(n.course + " · " + localDate(n.at)).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                PageHeader(title: m.t("Novidades", "News"), subtitle: m.t("Quando um arquivo muda, o antigo fica e o novo ganha \"VERSÃO NOVA\".", "When a file changes, the old one stays and the new one gets \"NEW VERSION\"."))
+                if !m.status.news.isEmpty { SearchField(prompt: m.t("Buscar nas novidades…", "Search news…"), text: $m.search).frame(maxWidth: 260) }
+            }.padding([.horizontal, .top], 24)
+            if list.isEmpty {
+                Empty(art: "calm", title: m.t("Tudo calmo", "All quiet"),
+                      text: m.search.isEmpty ? m.t("Quando um professor publicar algo, aparece aqui.", "When a teacher posts something, it shows up here.") : m.t("Nada com esse texto.", "Nothing with that text."))
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(days, id: \.0) { day in
+                            Text(dayName(day.0)).font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.top, 10)
+                            ForEach(day.1) { NewsRow(m: m, item: $0).card(padding: 12) }
                         }
-                        Spacer()
-                        if !n.path.isEmpty { Button(m.t("Abrir", "Open")) { m.open(n.path) } }
-                    }
-                    .contextMenu {
-                        if !n.path.isEmpty { Button(m.t("Mostrar no Finder", "Show in Finder")) { m.reveal(n.path) } }
-                    }
+                    }.padding([.horizontal, .bottom], 24)
                 }
             }
         }.onAppear { m.unseen = 0 }
     }
 }
 
+// MARK: - Ajustes
+
+struct SettingLabel: View {
+    let title: String; let help: String; let symbol: String; let color: Color
+    var body: some View {
+        HStack(spacing: 10) {
+            IconTile(symbol: symbol, color: color, size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                if !help.isEmpty { Text(help).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var m: Model
     var body: some View {
-        VStack(alignment: .leading) {
-            Title(text: m.t("Ajustes", "Settings"), info: m.t("Tudo é salvo na hora.", "Changes are saved immediately."))
+        VStack(alignment: .leading, spacing: 0) {
+            PageHeader(title: m.t("Ajustes", "Settings"), subtitle: m.t("Tudo é salvo na hora.", "Changes are saved immediately."))
+                .padding([.horizontal, .top], 24)
                 .onAppear {
                     UNUserNotificationCenter.current().getNotificationSettings { s in
                         DispatchQueue.main.async { m.notificationsOff = s.authorizationStatus == .denied }
                     }
                 }
             Form {
-                HStack {
-                    Picker("Idioma / Language", selection: Binding(get: { m.language }, set: { m.language = $0; m.set(["language": $0]) })) {
+                Section(m.t("Aparência e sistema", "Look and system")) {
+                    Picker(selection: Binding(get: { m.language }, set: { m.language = $0; m.set(["language": $0]) })) {
                         Text("Português").tag("pt"); Text("English").tag("en")
-                    }
-                    Info(m.t("Muda o app e os arquivos gerados. Pastas já criadas passam para o novo idioma na próxima sincronização.", "Changes the app and generated files. Existing folders switch language on the next sync."))
-                }
-                HStack {
-                    LabeledContent(m.t("Pasta dos downloads", "Download folder")) {
-                        Text(m.status.root).lineLimit(1).truncationMode(.middle)
-                        Button(m.t("Escolher…", "Choose…")) { m.chooseRoot() }.disabled(m.busy)
-                    }
-                    Info(m.t("O que já foi baixado é movido junto. Nada é sobrescrito.", "Existing downloads move along. Nothing is overwritten."))
-                }
-                HStack {
-                    Toggle(m.t("Outras disciplinas (sem matrícula)", "Other courses (not enrolled)"), isOn: Binding(get: { m.status.othersEnabled == true }, set: { m.set(["others_enabled": $0]) }))
-                    Info(m.t("Opcional. Mostra a página para baixar disciplinas abertas a visitantes. Desligar não apaga o que já foi baixado.", "Optional. Shows the page for downloading courses open to guests. Turning it off keeps what was already downloaded."))
-                }
-                HStack {
-                    Picker(m.t("Nome dos arquivos", "File names"), selection: Binding(get: { m.status.naming }, set: { m.set(["naming": $0]) })) {
-                        Text(m.t("Título no Moodle (Exercises.pdf)", "Moodle title (Exercises.pdf)")).tag("title")
-                        Text(m.t("Original do professor (01-expressions.pdf)", "Teacher's original (01-expressions.pdf)")).tag("original")
-                    }
-                    Info(m.t("Vale para arquivos baixados daqui para frente.", "Applies to files downloaded from now on."))
-                }
-                HStack {
-                    Picker(m.t("Sincronizar sozinho", "Auto sync"), selection: Binding(get: { m.interval }, set: { m.setInterval($0) })) {
-                        Text(m.t("Nunca", "Never")).tag(0); Text(m.t("A cada hora", "Hourly")).tag(60)
-                        Text(m.t("A cada 6 horas", "Every 6 hours")).tag(360); Text(m.t("Uma vez por dia", "Daily")).tag(1440)
-                    }
-                    Info(m.t("Só com o app aberto (ele fica na barra de menus). Fora da escola, precisa da VPN. Vale só para as suas disciplinas.", "Only while the app is open (it stays in the menu bar). Off campus you need the VPN. Only your own courses."))
-                }
-                HStack {
-                    Toggle(m.t("Ícone na barra de menus", "Menu bar icon"), isOn: $m.showMenuBar)
-                    Info(m.t("Desligado, o app fica só no Dock e continua sincronizando enquanto estiver aberto.", "When off, the app stays in the Dock only and keeps syncing while open."))
-                }
-                HStack {
-                    Toggle(m.t("Abrir ao ligar o Mac", "Open at login"), isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { on in
+                    } label: { SettingLabel(title: "Idioma / Language", help: m.t("Pastas já criadas mudam na próxima sincronização.", "Existing folders switch on the next sync."), symbol: "globe", color: indigo) }
+                    Toggle(isOn: $m.showMenuBar) { SettingLabel(title: m.t("Ícone na barra de menus", "Menu bar icon"), help: m.t("Desligado, o app fica só no Dock.", "When off, the app stays in the Dock only."), symbol: "menubar.rectangle", color: teal) }
+                    Toggle(isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { on in
                         do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
                         catch { m.message = error.localizedDescription }
                         m.objectWillChange.send()
-                    }))
-                    Info(m.t("Recomendado para a sincronização automática.", "Recommended for auto sync."))
+                    })) { SettingLabel(title: m.t("Abrir ao ligar o Mac", "Open at login"), help: m.t("Recomendado para sincronizar sozinho.", "Recommended for auto sync."), symbol: "power", color: leaf) }
+                    if m.notificationsOff {
+                        LabeledContent {
+                            Button(m.t("Abrir Ajustes do Sistema", "Open System Settings")) {
+                                if let u = URL(string: "x-apple.systempreferences:com.apple.preference.notifications") { NSWorkspace.shared.open(u) }
+                            }
+                        } label: { SettingLabel(title: m.t("Notificações desligadas", "Notifications are off"), help: m.t("O macOS está bloqueando os avisos do Keel.", "macOS is blocking Keel alerts."), symbol: "bell.slash.fill", color: gold) }
+                    }
                 }
-                HStack {
-                    Toggle(m.t("Atualizar o app sozinho", "Update the app automatically"), isOn: $m.autoUpdate)
-                    Info(m.t("Vale para quem instalou pelo GitHub. Baixa a versão nova, compila no seu Mac e reabre.", "For installs made from GitHub. Fetches the new version, builds it on your Mac and reopens."))
+                Section(m.t("Downloads e sincronização", "Downloads and sync")) {
+                    LabeledContent {
+                        Button(m.t("Escolher…", "Choose…")) { m.chooseRoot() }.disabled(m.busy)
+                    } label: { SettingLabel(title: m.t("Pasta dos downloads", "Download folder"), help: m.status.root, symbol: "folder.fill", color: copper) }
+                    Picker(selection: Binding(get: { m.interval }, set: { m.setInterval($0) })) {
+                        Text(m.t("Nunca", "Never")).tag(0); Text(m.t("A cada hora", "Hourly")).tag(60)
+                        Text(m.t("A cada 6 horas", "Every 6 hours")).tag(360); Text(m.t("Uma vez por dia", "Daily")).tag(1440)
+                    } label: { SettingLabel(title: m.t("Sincronizar sozinho", "Auto sync"), help: m.t("Só com o app aberto. Fora da escola, precisa da VPN.", "Only while the app is open. Off campus you need the VPN."), symbol: "arrow.triangle.2.circlepath", color: teal) }
+                    Picker(selection: Binding(get: { m.status.naming }, set: { m.set(["naming": $0]) })) {
+                        Text(m.t("Título no Moodle", "Moodle title")).tag("title")
+                        Text(m.t("Original do professor", "Teacher's original")).tag("original")
+                    } label: { SettingLabel(title: m.t("Nome dos arquivos", "File names"), help: m.t("Vale para os próximos downloads.", "Applies to future downloads."), symbol: "character.cursor.ibeam", color: indigo) }
+                    Toggle(isOn: Binding(get: { m.status.othersEnabled == true }, set: { m.set(["others_enabled": $0]) })) {
+                        SettingLabel(title: m.t("Outras disciplinas (sem matrícula)", "Other courses (not enrolled)"), help: m.t("Mostra a página das abertas a visitantes. Desligar não apaga nada.", "Shows the page of guest courses. Turning it off deletes nothing."), symbol: "globe.europe.africa.fill", color: rose)
+                    }
+                    LabeledContent {
+                        Button(m.t("Restaurar", "Restore")) { m.sync(restore: true) }.disabled(m.busy)
+                    } label: { SettingLabel(title: m.t("Baixar de novo o que apaguei", "Restore deleted files"), help: m.t("O que você apaga não volta sozinho.", "Deleted files don't come back on their own."), symbol: "arrow.uturn.backward", color: gold) }
                 }
-                LabeledContent(m.t("Moodle", "Moodle"), value: m.status.url)
-                HStack {
-                    LabeledContent(m.t("Versão", "Version")) {
-                        Text(m.version)
+                Section(m.t("Conta e app", "Account and app")) {
+                    LabeledContent {
+                        Button(m.t("Sair da conta", "Sign out"), role: .destructive) { m.logout() }.disabled(!m.status.loggedIn)
+                    } label: { SettingLabel(title: "Moodle", help: m.status.url, symbol: "person.fill", color: copper) }
+                    Toggle(isOn: $m.autoUpdate) { SettingLabel(title: m.t("Atualizar o app sozinho", "Update the app automatically"), help: m.t("Para instalações feitas pelo GitHub.", "For installs made from GitHub."), symbol: "sparkles", color: leaf) }
+                    LabeledContent {
                         Button(m.t("Procurar atualização", "Check for update")) { m.checkUpdate(manual: true) }.disabled(m.busy)
-                    }
+                    } label: { SettingLabel(title: m.t("Versão", "Version") + " " + m.version, help: "", symbol: "shippingbox.fill", color: indigo) }
                 }
-                if m.notificationsOff {
-                    HStack {
-                        Text(m.t("As notificações do Keel estão desligadas no macOS.", "Keel notifications are off in macOS.")).foregroundStyle(.secondary)
-                        Button(m.t("Abrir Ajustes do Sistema", "Open System Settings")) {
-                            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.notifications") { NSWorkspace.shared.open(u) }
-                        }
-                    }
-                }
-                HStack {
-                    Button(m.t("Baixar de novo o que apaguei", "Restore deleted files")) { m.sync(restore: true) }.disabled(m.busy)
-                    Info(m.t("Normalmente, o que você apaga não volta. Este botão traz de volta.", "Deleted files normally stay deleted. This brings them back."))
-                }
-                HStack {
-                    Button(m.t("Sair da conta", "Sign out"), role: .destructive) { m.logout() }.disabled(!m.status.loggedIn)
-                    Info(m.t("Remove o acesso do Keychain. Os arquivos ficam.", "Removes access from the Keychain. Files stay."))
-                }
-            }
-            Spacer()
+            }.formStyle(.grouped).scrollContentBackground(.hidden).padding(.horizontal, 8)
         }
     }
 }
+
+// MARK: - Janela
 
 struct MainView: View {
     @ObservedObject var m: Model
@@ -722,41 +936,65 @@ struct MainView: View {
         case .settings: return m.t("Ajustes", "Settings")
         }
     }
+    func color(_ p: Page) -> Color { [Page.home: copper, .mine: indigo, .others: teal, .news: rose, .settings: gold][p] ?? copper }
+    var connection: (String, Color) {
+        if m.busy { return (m.t("Sincronizando…", "Working…"), teal) }
+        if m.offline { return (m.t("Sem conexão", "Offline"), gold) }
+        return m.status.loggedIn ? (m.t("Conectado", "Connected"), leaf) : (m.t("Desconectado", "Signed out"), .secondary)
+    }
     var body: some View {
         NavigationSplitView {
-            List(Page.allCases.filter { $0 != .others || m.status.othersEnabled == true }, selection: $m.page) { p in
-                Label { Text(name(p)) } icon: { Image(systemName: p.icon).foregroundStyle(m.page == p ? Color.white : copper) }
-                    .badge(p == .news ? m.unseen : 0).tag(p)
-            }.navigationSplitViewColumnWidth(200)
-        } detail: {
             VStack(alignment: .leading, spacing: 0) {
-                Group {
-                    switch m.page ?? .home {
-                    case .home: HomeView(m: m)
-                    case .mine: CoursesView(m: m, other: false)
-                    case .others: CoursesView(m: m, other: true)
-                    case .news: NewsView(m: m)
-                    case .settings: SettingsView(m: m)
-                    }
-                }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                if m.busy || !m.message.isEmpty {
-                    Divider()
-                    HStack {
-                        if m.busy {
-                            if let p = m.progress { ProgressView(value: p).frame(width: 120) } else { ProgressView().controlSize(.small) }
-                            Text(m.busyText).lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                            if m.cancellable { Button(m.t("Cancelar", "Cancel")) { m.cancel() } }
-                        } else {
-                            Text(m.message).lineLimit(2)
-                            Spacer()
-                            Button { m.message = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                HStack(spacing: 8) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34).accessibilityHidden(true)
+                    Text("Keel").font(.system(size: 22, weight: .heavy))
+                }.padding(.horizontal, 16).padding(.bottom, 10)
+                VStack(spacing: 4) {
+                    ForEach(Page.allCases.filter { $0 != .others || m.status.othersEnabled == true }) { p in
+                        let on = (m.page ?? .home) == p
+                        Button { m.page = p } label: {
+                            HStack(spacing: 9) {
+                                IconTile(symbol: p.icon, color: on ? .white : color(p), size: 26)
+                                Text(name(p)).fontWeight(on ? .semibold : .regular)
+                                Spacer(minLength: 0)
+                                if p == .news && m.unseen > 0 {
+                                    Text("\(m.unseen)").font(.caption.weight(.bold)).padding(.horizontal, 7).padding(.vertical, 2)
+                                        .background((on ? Color.white : rose).opacity(0.22), in: Capsule())
+                                }
+                            }
+                            .foregroundStyle(on ? Color.white : Color.primary)
+                            .padding(.horizontal, 9).padding(.vertical, 6)
+                            .background(on ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.74, green: 0.33, blue: 0.18), Color(red: 0.55, green: 0.21, blue: 0.20)], startPoint: .leading, endPoint: .trailing)) : AnyShapeStyle(Color.clear),
+                                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .contentShape(Rectangle())
                         }
-                    }.padding(10)
+                        .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }.padding(.horizontal, 10)
+                Spacer(minLength: 0)
+                if m.loaded {
+                    HStack(spacing: 7) {
+                        Circle().fill(connection.1).frame(width: 8, height: 8)
+                        Text(connection.0).font(.caption).foregroundStyle(.secondary)
+                    }.padding(16)
+                }
+            }.navigationSplitViewColumnWidth(215)
+        } detail: {
+            Group {
+                switch m.page ?? .home {
+                case .home: HomeView(m: m)
+                case .mine: CoursesView(m: m, other: false)
+                case .others: CoursesView(m: m, other: true)
+                case .news: NewsView(m: m)
+                case .settings: SettingsView(m: m)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .safeAreaInset(edge: .bottom) { if m.busy || !m.message.isEmpty { toast } }
+            .background(canvas)
         }
-        .frame(minWidth: 820, minHeight: 540)
+        .frame(minWidth: 860, minHeight: 580)
+        .fontDesign(.rounded)
         .tint(copper)
         .sheet(item: $m.renumberCourse) { c in
             VStack(alignment: .leading, spacing: 12) {
@@ -775,6 +1013,25 @@ struct MainView: View {
                 }
             }.padding(20).frame(width: 560, height: m.renumberMoves.isEmpty ? 150 : 420)
         }
+    }
+    var toast: some View {
+        HStack(spacing: 12) {
+            if m.busy {
+                if let p = m.progress { ProgressView(value: p).frame(width: 120) } else { ProgressView().controlSize(.small) }
+                Text(m.busyText).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                if m.cancellable { Button(m.t("Cancelar", "Cancel")) { m.cancel() } }
+            } else {
+                Image(systemName: m.offline ? "wifi.slash" : "info.circle.fill").foregroundStyle(copper)
+                Text(m.message).lineLimit(2)
+                Spacer(minLength: 0)
+                Button { m.message = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 11)
+        .background(.regularMaterial, in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .padding(.horizontal, 24).padding(.bottom, 14)
     }
 }
 
