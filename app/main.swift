@@ -1061,24 +1061,219 @@ struct MainView: View {
     }
 }
 
+// MARK: - Painel da barra de menus
+
+// @State precisa de um plugin que as Command Line Tools nao trazem
+final class Hover: ObservableObject { @Published var over = false }
+
+struct MenuRow: View {
+    @ObservedObject var m: Model
+    let item: News
+    var fresh = false
+    @StateObject private var hover = Hover()
+    var body: some View {
+        Button { m.open(item.path) } label: {
+            HStack(spacing: 10) {
+                IconTile(symbol: newsSymbol(item), color: item.kind == "updated" ? rose : item.kind == "failed" ? gold : copper, size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    Text(splitName(item.course).0 + " · " + relativeDate(item.at)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if item.kind == "updated" {
+                    Text(m.t("NOVA", "NEW")).font(.system(size: 8, weight: .heavy)).foregroundStyle(rose)
+                        .padding(.horizontal, 5).padding(.vertical, 2).background(rose.opacity(0.15), in: Capsule()).fixedSize()
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(Color.primary.opacity(hover.over ? 0.07 : 0), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .overlay(alignment: .leading) { if fresh { Capsule().fill(copper).frame(width: 3, height: 22).offset(x: -1) } }
+        .buttonStyle(.plain).disabled(item.path.isEmpty).onHover { hover.over = $0 }
+    }
+}
+
+struct MenuTile: View {
+    let title: String; let symbol: String; let color: Color; let action: () -> Void
+    @StateObject private var hover = Hover()
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                IconTile(symbol: symbol, color: color, size: 30)
+                Text(title).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 9)
+            .background(hover.over ? color.opacity(0.16) : surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.07)))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover { hover.over = $0 }
+    }
+}
+
 struct MenuView: View {
     @ObservedObject var m: Model
     @Environment(\.openWindow) private var openWindow
+
+    var headline: String {
+        if m.busy { return m.t("Sincronizando…", "Syncing…") }
+        if m.offline { return m.t("Sem conexão", "Offline") }
+        if !m.status.loggedIn { return m.t("Conecte seu Moodle", "Connect your Moodle") }
+        if m.unseen > 0 { return m.unseen == 1 ? m.t("1 novidade", "1 new item") : m.t("\(m.unseen) novidades", "\(m.unseen) new items") }
+        return m.status.lastSync.isEmpty ? m.t("Pronto para começar", "Ready to start") : m.t("Tudo em dia", "All up to date")
+    }
+    var detail: String {
+        if m.busy { return m.progress.map { "\(Int($0 * 100))%" } ?? m.t("um instante", "one moment") }
+        if m.offline { return m.t("O Moodle não respondeu. A VPN está ligada?", "Moodle did not answer. Is the VPN on?") }
+        if !m.status.loggedIn { return m.t("Os arquivos chegam sozinhos depois.", "Files then arrive on their own.") }
+        if m.status.lastSync.isEmpty { return m.t("Faça a primeira sincronização.", "Run your first sync.") }
+        return m.t("Atualizado ", "Updated ") + relativeDate(m.status.lastSync)
+    }
+    // ultima parte (a disciplina) numa linha, tamanho e tempo na outra
+    var progressText: String {
+        let parts = m.busyText.components(separatedBy: " · ")
+        return parts.count < 2 ? m.busyText : parts.dropLast().joined(separator: " · ") + "\n" + parts.last!
+    }
+    func show(_ page: Page) { m.page = page; openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+
     var body: some View {
-        Text(m.busy ? m.busyText : m.offline ? m.t("Sem acesso ao Moodle (VPN?)", "Can't reach Moodle (VPN?)")
-             : !m.status.loggedIn ? m.t("Desconectado", "Signed out")
-             : m.status.lastSync.isEmpty ? "Keel" : m.t("Atualizado: ", "Updated: ") + localDate(m.status.lastSync))
-        Button(m.t("Sincronizar agora", "Sync now")) { m.sync() }.disabled(m.busy || !m.status.loggedIn)
-        Button(m.t("Abrir pasta", "Open folder")) { m.open(m.status.root) }
-        Button(m.t("Linha do tempo", "Timeline")) { m.open(m.status.root + "/_INDEX.html") }
-        if !m.status.news.isEmpty {
-            Divider()
-            ForEach(m.status.news.prefix(5)) { n in Button(String(n.title.prefix(48))) { m.open(n.path) }.disabled(n.path.isEmpty) }
+        TimelineView(.periodic(from: .now, by: 60)) { _ in
+            VStack(spacing: 0) {
+                header
+                VStack(spacing: 10) {
+                    if !m.message.isEmpty && !m.busy { note("info.circle.fill", copper, m.message) }
+                    if !m.status.errors.isEmpty && !m.busy {
+                        Button { show(.home) } label: {
+                            note("exclamationmark.triangle.fill", gold, m.status.errors.count == 1 ? m.t("1 aviso da última vez", "1 note from last time") : m.t("\(m.status.errors.count) avisos da última vez", "\(m.status.errors.count) notes from last time"))
+                        }.buttonStyle(.plain)
+                    }
+                    if m.status.loggedIn { latest } else { steps }
+                    if m.status.loggedIn { HStack(spacing: 8) {
+                        MenuTile(title: m.t("Pasta", "Folder"), symbol: "folder.fill", color: copper) { m.open(m.status.root) }
+                        MenuTile(title: m.t("Linha do tempo", "Timeline"), symbol: "list.number", color: teal) { m.open(m.status.root + "/_INDEX.html") }
+                        MenuTile(title: m.t("Disciplinas", "Courses"), symbol: "graduationcap.fill", color: indigo) { show(.mine) }
+                    } }
+                }.padding(12)
+                Divider()
+                footer
+            }
         }
-        Divider()
-        Button(m.t("Abrir o app", "Open app")) { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
-        Button(m.t("Ajustes…", "Settings…")) { m.page = .settings; openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
-        Button(m.t("Encerrar", "Quit")) { NSApp.terminate(nil) }
+        .frame(width: 330)
+        .background(canvas)
+        .fontDesign(.rounded)
+        .tint(copper)
+    }
+
+    var header: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("KEEL").font(.system(size: 10, weight: .heavy)).tracking(2.5).opacity(0.7)
+                    Text(headline).font(.system(size: 19, weight: .heavy)).fixedSize(horizontal: false, vertical: true)
+                    Text(detail).font(.system(size: 11.5)).opacity(0.8).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Art(name: m.offline ? "offline" : m.status.loggedIn && !m.busy && m.unseen == 0 ? "calm" : "done", size: 84)
+                    .background(Circle().fill(RadialGradient(colors: [Color(red: 1, green: 0.72, blue: 0.5).opacity(0.35), .clear], center: .center, startRadius: 0, endRadius: 56)).frame(width: 112, height: 112))
+            }
+            if m.busy {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressBar(value: m.progress)
+                    HStack(alignment: .top) {
+                        Text(progressText).font(.system(size: 11)).lineLimit(3).truncationMode(.middle).opacity(0.85)
+                        Spacer(minLength: 4)
+                        if m.cancellable { Button(m.t("Cancelar", "Cancel")) { m.cancel() }.buttonStyle(.plain).font(.system(size: 11, weight: .bold)) }
+                    }
+                }
+            } else {
+                Button { if m.status.loggedIn { m.sync() } else { show(.home) } } label: {
+                    Label(!m.status.loggedIn ? m.t("Conectar", "Connect") : m.offline ? m.t("Tentar de novo", "Try again") : m.t("Sincronizar agora", "Sync now"),
+                          systemImage: m.status.loggedIn ? "arrow.clockwise" : "person.crop.circle.badge.plus")
+                        .font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 8)
+                        .foregroundStyle(Color(red: 0.55, green: 0.20, blue: 0.10)).background(.white, in: Capsule())
+                        .contentShape(Capsule())
+                }.buttonStyle(.plain)
+            }
+        }
+        .foregroundStyle(.white).padding(16)
+        .background(LinearGradient(colors: [Color(red: 0.66, green: 0.26, blue: 0.14), Color(red: 0.36, green: 0.14, blue: 0.20), Color(red: 0.17, green: 0.13, blue: 0.27)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay(alignment: .topTrailing) { Circle().strokeBorder(.white.opacity(0.08), lineWidth: 18).frame(width: 190, height: 190).offset(x: 60, y: -90) })
+        .clipped()
+    }
+
+    func note(_ symbol: String, _ color: Color, _ text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol).foregroundStyle(color)
+            Text(text).font(.system(size: 11.5)).lineLimit(2)
+            Spacer(minLength: 0)
+            if symbol.hasPrefix("exclamation") { Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary) }
+        }.padding(9).background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 10, style: .continuous)).contentShape(Rectangle())
+    }
+
+    var steps: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array([m.t("Informe o endereço do Moodle", "Enter your Moodle address"), m.t("Entre com a sua conta", "Sign in with your account"), m.t("Marque as disciplinas", "Pick your courses")].enumerated()), id: \.offset) { i, text in
+                HStack(spacing: 10) {
+                    IconTile(symbol: "\(i + 1).circle.fill", color: [copper, teal, indigo][i], size: 28)
+                    Text(text).font(.system(size: 12.5, weight: .medium))
+                    Spacer(minLength: 0)
+                }
+            }
+        }.card(padding: 12)
+    }
+
+    var latest: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(m.t("CHEGOU POR ÚLTIMO", "LATEST")).font(.system(size: 10, weight: .bold)).tracking(0.8).foregroundStyle(.secondary)
+                Spacer()
+                if !m.status.news.isEmpty {
+                    Button(m.t("Ver tudo", "See all")) { show(.news) }.buttonStyle(.plain).font(.system(size: 11, weight: .semibold)).foregroundStyle(copper)
+                }
+            }.padding(.horizontal, 8).padding(.bottom, 3)
+            if m.status.news.isEmpty {
+                Text(m.t("Quando um professor publicar algo, aparece aqui.", "When a teacher posts something, it shows up here."))
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 6)
+            } else {
+                ForEach(Array(m.status.news.prefix(4).enumerated()), id: \.element.id) { MenuRow(m: m, item: $1, fresh: $0 < m.unseen) }
+            }
+        }
+        .padding(.vertical, 8).padding(.horizontal, 4)
+        .background(surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.07)))
+    }
+
+    var summary: String {
+        let n = m.status.courses.filter { $0.selected }.count
+        return bytesText(m.status.bytes ?? 0) + " · " + "\(n) " + m.t("disc.", n == 1 ? "course" : "courses")
+    }
+
+    var footer: some View {
+        HStack(spacing: 14) {
+            Button { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) } label: { Label(m.t("Abrir o Keel", "Open Keel"), systemImage: "macwindow") }
+                .keyboardShortcut("o")
+            Spacer()
+            if m.status.loggedIn { Text(summary).font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1) }
+            Button { show(.settings) } label: { Image(systemName: "gearshape.fill") }
+                .help(m.t("Ajustes", "Settings")).accessibilityLabel(m.t("Ajustes", "Settings")).keyboardShortcut(",")
+            Button { NSApp.terminate(nil) } label: { Image(systemName: "power") }
+                .help(m.t("Encerrar", "Quit")).accessibilityLabel(m.t("Encerrar", "Quit")).keyboardShortcut("q")
+        }
+        .buttonStyle(.plain).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+        .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+}
+
+struct ProgressBar: View {
+    let value: Double?
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.22))
+                Capsule().fill(.white).frame(width: max(6, g.size.width * (value ?? 0.08)))
+            }
+        }.frame(height: 6)
     }
 }
 
@@ -1132,5 +1327,6 @@ struct MoodleSyncApp: App {
                 }
             }
         MenuBarExtra(isInserted: $m.showMenuBar) { MenuView(m: m) } label: { Image(nsImage: m.menuImage) }
+            .menuBarExtraStyle(.window)
     }
 }
