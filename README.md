@@ -29,3 +29,9 @@ O app só lê o Moodle. A senha é digitada no navegador; o token de acesso fica
 ```bash
 /usr/bin/python3 -m unittest
 ```
+
+## Versões assinadas / Signed releases
+A partir da 1.2.0 o app só se atualiza para versões assinadas com a chave em `release_signers`.
+
+## Licença / License
+[MIT](LICENSE)
