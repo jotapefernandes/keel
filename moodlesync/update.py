@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 MANAGED = Path.home() / "Library/Application Support/Keel/src"
+SIGNERS = "release_signers"  # se existir, so entram versoes assinadas
 _TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 
@@ -21,6 +22,18 @@ def _version(text: str) -> tuple:
 def _run(args: list, cwd: Path) -> str:
     return subprocess.run(args, cwd=str(cwd), check=True, capture_output=True,
                           text=True, timeout=900).stdout
+
+
+def _signed(tag: str, signers: Path, source: Path, run) -> bool:
+    """Etiqueta assinada por uma chave conhecida, e com o mesmo nome dentro da assinatura."""
+    try:
+        run(["git", "-c", "gpg.format=ssh", "-c", "gpg.ssh.allowedSignersFile=%s" % signers,
+             "verify-tag", "refs/tags/" + tag], source)
+        body = run(["git", "cat-file", "tag", "refs/tags/" + tag], source)
+    except subprocess.CalledProcessError:
+        return False
+    # impede republicar uma versao antiga assinada com um numero maior
+    return "\ntag %s\n" % tag in body.split("\n\n", 1)[0] + "\n"
 
 
 def check(source: Path = MANAGED, *, run=_run) -> str | None:
@@ -36,11 +49,16 @@ def check(source: Path = MANAGED, *, run=_run) -> str | None:
     tags = [t for t in run(["git", "tag", "--list", "v*"], source).split() if _TAG.match(t)]
     if not tags:
         return None
-    newest = max(tags, key=_version)
     stamp = source / ".installed"
     installed = stamp.read_text().strip() if stamp.is_file() else "0.0.0"
-    if _version(newest) <= _version(installed):
+    # a lista de chaves vem da versao JA instalada, nunca da que esta chegando
+    signers = source / SIGNERS
+    newer = sorted((t for t in tags if _version(t) > _version(installed)), key=_version, reverse=True)
+    if signers.is_file():
+        newer = [t for t in newer if _signed(t, signers, source, run)]
+    if not newer:
         return None
+    newest = newer[0]
     previous = run(["git", "rev-parse", "HEAD"], source).strip()
     run(["git", "checkout", "--quiet", newest], source)
     try:

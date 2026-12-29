@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import UserNotifications
 import ServiceManagement
+import AuthenticationServices
 
 // MARK: - Modelos
 
@@ -48,6 +49,12 @@ let iconsDir = stateDir.appendingPathComponent("icons")
 func iconImage(_ name: String) -> NSImage? {
     NSImage(contentsOf: iconsDir.appendingPathComponent(name + ".png"))
         ?? Bundle.main.url(forResource: name, withExtension: "png").flatMap { NSImage(contentsOf: $0) }
+}
+
+final class AuthAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
+    }
 }
 
 // MARK: - Estado do app
@@ -225,7 +232,28 @@ final class Model: ObservableObject {
         set([other ? "extra" : "selected": Array(ids)])
     }
 
+    private var authSession: ASWebAuthenticationSession?
+    private let anchor = AuthAnchor()
+
+    // o sistema entrega o retorno direto a esta janela: outro app que registre moodlesync:// nao o recebe
     func login() {
+        engine("login-url") { _, r in
+            guard let s = r.url, let url = URL(string: s) else { self.fail(r); return }
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "moodlesync") { back, _ in
+                DispatchQueue.main.async {
+                    self.authSession = nil
+                    if let back { self.finishLogin(back) }
+                }
+            }
+            session.prefersEphemeralWebBrowserSession = true
+            session.presentationContextProvider = self.anchor
+            self.authSession = session
+            if !session.start() { self.message = self.t("Não abriu a janela. Use o navegador padrão.", "The window did not open. Use the default browser.") }
+        }
+    }
+
+    // caminho antigo, pelo navegador padrao, caso a janela nao funcione
+    func loginInBrowser() {
         engine("login-url") { _, r in
             if let s = r.url, let url = URL(string: s) {
                 NSWorkspace.shared.open(url)
@@ -377,7 +405,7 @@ struct HomeView: View {
                 Art(name: "done", size: 150)
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(m.t("Conecte sua conta em 2 passos", "Connect your account in 2 steps")).font(.headline)
+                        Text(m.t("Conecte sua conta", "Connect your account")).font(.headline)
                         HStack {
                             TextField(m.t("Endereço do seu Moodle (ex.: moodle.escola.edu)", "Your Moodle address (e.g. moodle.school.edu)"), text: $address)
                                 .textFieldStyle(.roundedBorder).frame(maxWidth: 360)
@@ -387,14 +415,17 @@ struct HomeView: View {
                         }
                         .onAppear { address = m.status.url }
                         HStack {
-                            Button(m.t("1. Abrir o Moodle e entrar", "1. Open Moodle and sign in")) {
-                                if let u = URL(string: m.status.url + "/login/index.php") { NSWorkspace.shared.open(u) }
-                            }.disabled(m.status.url.isEmpty)
-                            Info(m.t("Entre no navegador como sempre. O app não vê sua senha.", "Sign in in your browser as usual. The app never sees your password."))
+                            Button(m.t("Entrar no Moodle", "Sign in to Moodle")) { m.login() }.buttonStyle(.borderedProminent).disabled(m.status.url.isEmpty)
+                            Info(m.t("Abre uma janela de login do próprio sistema. O app não vê sua senha; o acesso fica no Keychain do Mac.", "Opens a system sign-in window. The app never sees your password; access is kept in the Mac Keychain."))
                         }
-                        HStack {
-                            Button(m.t("2. Conectar o app", "2. Connect the app")) { m.login() }.buttonStyle(.borderedProminent).disabled(m.status.url.isEmpty)
-                            Info(m.t("O navegador pergunta se pode abrir este app: confirme. O acesso fica no Keychain do Mac.", "The browser asks to open this app: confirm. Access is kept in the Mac Keychain."))
+                        DisclosureGroup(m.t("A janela não funcionou?", "Window not working?")) {
+                            HStack {
+                                Button(m.t("1. Entrar no navegador", "1. Sign in in the browser")) {
+                                    if let u = URL(string: m.status.url + "/login/index.php") { NSWorkspace.shared.open(u) }
+                                }
+                                Button(m.t("2. Conectar o app", "2. Connect the app")) { m.loginInBrowser() }
+                                Info(m.t("Menos seguro: outro app instalado poderia interceptar o retorno.", "Less safe: another installed app could intercept the reply."))
+                            }.disabled(m.status.url.isEmpty)
                         }
                     }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 }

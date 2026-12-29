@@ -15,7 +15,7 @@ curl -fsSL https://raw.githubusercontent.com/jotapefernandes/keel/main/install.s
 Se faltarem as Command Line Tools da Apple, o instalador abre a janela delas; depois rode o comando de novo. O app é compilado no seu Mac e instalado em `~/Applications`.
 
 ## Usar / Use
-1. Informe o endereço do seu Moodle, entre no navegador e clique em **Conectar o app**. O Moodle precisa ter o serviço de aplicativo móvel ativado.
+1. Informe o endereço do seu Moodle e clique em **Entrar no Moodle**; o login acontece numa janela do sistema. O Moodle precisa ter o serviço de aplicativo móvel ativado.
 2. Marque as disciplinas em **Minhas disciplinas** e baixe.
 3. **Outras disciplinas** vem desligada. Ligada, ela procura disciplinas abertas a visitantes sem senha, o que gera muitos pedidos ao servidor da sua escola: confira as regras de uso antes.
 
