@@ -19,7 +19,11 @@ def _version(text: str) -> tuple:
     return tuple(int(n) for n in match.groups()) if match else (0, 0, 0)
 
 
+_TOOLS = {"git": "/usr/bin/git", "bash": "/bin/bash"}
+
+
 def _run(args: list, cwd: Path) -> str:
+    args = [_TOOLS.get(args[0], args[0])] + args[1:]  # nunca um "git" qualquer do PATH
     return subprocess.run(args, cwd=str(cwd), check=True, capture_output=True,
                           text=True, timeout=900).stdout
 
@@ -62,7 +66,9 @@ def check(source: Path = MANAGED, *, run=_run, require_signature: bool = True) -
         return None
     newest = newer[0]
     previous = run(["git", "rev-parse", "HEAD"], source).strip()
-    run(["git", "checkout", "--quiet", newest], source)
+    # compila so o que veio assinado: desfaz edicoes e apaga sobras na copia gerenciada
+    run(["git", "checkout", "--quiet", "--force", newest], source)
+    run(["git", "clean", "--quiet", "-fdx", "-e", ".installed"], source)
     try:
         run(["bash", "app/build.sh"], source)
     except subprocess.CalledProcessError:

@@ -73,7 +73,25 @@ def _size(root: Path) -> int:
     return total
 
 
+# controles de direcao: fazem "gpj.exe" parecer "exe.jpg" na tela
+_BIDI = dict.fromkeys(map(ord, "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
+
+
+def _shown(text) -> str:
+    return str(text or "").translate(_BIDI)
+
+
+def _tighten(folder: Path) -> None:
+    """Arquivos de estado antigos passam a ser legiveis so pelo dono."""
+    for path in folder.glob("*.json"):
+        try:
+            os.chmod(str(path), 0o600)
+        except OSError:
+            pass
+
+
 def status(cfg: Config, _data) -> dict:
+    _tighten(cfg.state_dir)
     overrides = dict(cfg.semesters)
     stored, news = {}, []
     database = cfg.state_dir / "state.db"
@@ -92,7 +110,7 @@ def status(cfg: Config, _data) -> dict:
     for c in _read(cfg, "courses.json"):
         label = layout.semester_label(c, c.get("category"), overrides)
         courses.append(dict(
-            id=c["id"], name=c["name"], semester=label, custom=c["id"] in overrides,
+            id=c["id"], name=_shown(c["name"]), semester=label, custom=c["id"] in overrides,
             selected=c["id"] in cfg.course_ids, **stored.get(c["id"], {"dir": "", "files": 0})))
     catalog = [dict(c, selected=c["id"] in cfg.extra_ids, **stored.get(c["id"], {"dir": ""}))
                for c in _read(cfg, "catalog.json")]
@@ -104,7 +122,7 @@ def status(cfg: Config, _data) -> dict:
         "errors": last.get("errors", []),
         "othersEnabled": cfg.others_enabled,
         "bytes": _size(cfg.root),
-        "news": [{"id": e.id, "kind": e.kind, "course": e.course_name, "title": e.title,
+        "news": [{"id": e.id, "kind": e.kind, "course": _shown(e.course_name), "title": _shown(e.title),
                   "path": str(cfg.root / e.relpath) if e.relpath else "", "at": e.created_at}
                  for e in news[:60]],
     }

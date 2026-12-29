@@ -59,3 +59,31 @@ class Hardening(unittest.TestCase):
             self.assertEqual(gone, ["https://old.test"])
             self.assertFalse((state / "courses.json").exists() or (state / "state.db").exists())
             self.assertEqual(len(list(state.glob("state-*.db"))), 1)
+
+
+class Screen(unittest.TestCase):
+    def test_direction_controls_are_not_shown(self):
+        self.assertEqual(app_api._shown("aula\u202egpj.exe"), "aulagpj.exe")
+
+    def test_old_state_files_become_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "courses.json"
+            old.write_text("[]")
+            old.chmod(0o644)
+            app_api._tighten(Path(tmp))
+            self.assertEqual(old.stat().st_mode & 0o777, 0o600)
+
+    def test_update_discards_local_changes_before_building(self):
+        from moodlesync import update
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            (source / ".git").mkdir()
+
+            def run(args, cwd):
+                calls.append(args)
+                return "v9.0.0" if args[1] == "tag" else "abc"
+
+            update.check(source, run=run, require_signature=False)
+        build = calls.index(["bash", "app/build.sh"])
+        self.assertIn(["git", "clean", "--quiet", "-fdx", "-e", ".installed"], calls[:build])

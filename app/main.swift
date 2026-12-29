@@ -61,7 +61,16 @@ final class Model: ObservableObject {
     @Published var busy = false
     @Published var busyText = ""
     @Published var progress: Double? = nil
-    @Published var message = ""
+    @Published var message = "" {
+        didSet {
+            dismissal?.cancel()
+            guard !message.isEmpty, !offline else { return }
+            let work = DispatchWorkItem { [weak self] in self?.message = "" }
+            dismissal = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+        }
+    }
+    private var dismissal: DispatchWorkItem?
     @Published var offline = false
     @Published var unseen = UserDefaults.standard.integer(forKey: "unseen") {
         didSet {
@@ -226,7 +235,7 @@ final class Model: ObservableObject {
             let errors = r.errors?.count ?? 0
             self.message = self.t("Pronto: \(r.downloaded ?? 0) arquivo(s) baixado(s).", "Done: \(r.downloaded ?? 0) file(s) downloaded.")
                 + (errors > 0 ? self.t(" \(errors) problema(s), veja Início.", " \(errors) issue(s), see Home.") : "")
-            self.unseen += r.events ?? 0
+            if !(self.page == .news && NSApp.isActive) { self.unseen += r.events ?? 0 }
             for n in r.notifications ?? [] { self.notify(n.title, n.body) }
         }
     }
@@ -329,14 +338,16 @@ final class Model: ObservableObject {
         guard !path.isEmpty, FileManager.default.fileExists(atPath: path, isDirectory: &folder) else {
             message = t("Ainda não existe. Sincronize primeiro.", "Not there yet. Sync first."); return
         }
-        let url = URL(fileURLWithPath: path)
+        // decide pelo destino real: um atalho "aula.pdf" pode apontar para um programa
+        let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let index = URL(fileURLWithPath: status.root + "/_INDEX.html").resolvingSymlinksInPath()
         let kind = url.pathExtension.lowercased()
         let safe: Set<String> = ["pdf", "txt", "md", "csv", "tsv", "rtf", "doc", "docx", "ppt", "pptx", "xls", "xlsx",
                                  "odt", "odp", "ods", "pages", "key", "numbers", "png", "jpg", "jpeg", "gif", "heic",
                                  "webp", "tif", "tiff", "bmp", "mp3", "m4a", "wav", "mp4", "mov", "m4v", "srt", "vtt",
                                  "epub", "ipynb"]
-        if folder.boolValue && !NSWorkspace.shared.isFilePackage(atPath: path) || safe.contains(kind)
-            || url.lastPathComponent == "_INDEX.html" {
+        if folder.boolValue && !NSWorkspace.shared.isFilePackage(atPath: url.path) || safe.contains(kind)
+            || url.path == index.path {
             NSWorkspace.shared.open(url)
         } else if kind == "webloc", let data = try? Data(contentsOf: url),
                   let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
@@ -554,6 +565,7 @@ struct NewsRow: View {
         }
         .buttonStyle(.plain).disabled(item.path.isEmpty)
         .help(localDate(item.at))
+        .onDrag { item.path.isEmpty ? NSItemProvider() : NSItemProvider(contentsOf: URL(fileURLWithPath: item.path)) ?? NSItemProvider() }
         .contextMenu {
             if !item.path.isEmpty { Button(m.t("Mostrar no Finder", "Show in Finder")) { m.reveal(item.path) } }
         }
@@ -630,10 +642,14 @@ struct HomeView: View {
         if m.busy { return m.t("Trabalhando nisso…", "Working on it…") }
         if m.offline { return m.t("Não consegui falar com o Moodle. A VPN está ligada?", "I couldn't reach Moodle. Is the VPN on?") }
         if !m.status.errors.isEmpty { return m.t("Quase tudo certo. Veja os avisos abaixo.", "Almost there. See the notes below.") }
+        if !m.status.courses.contains(where: { $0.selected }) { return m.t("Nenhuma disciplina marcada. Escolha em Minhas disciplinas.", "No course checked. Pick them in My courses.") }
         if m.unseen > 0 { return m.unseen == 1 ? m.t("Chegou 1 novidade para você.", "1 new item for you.") : m.t("Chegaram \(m.unseen) novidades para você.", "\(m.unseen) new items for you.") }
         return m.status.lastSync.isEmpty ? m.t("Pronto para a primeira sincronização.", "Ready for the first sync.") : m.t("Suas disciplinas estão em dia.", "Your courses are up to date.")
     }
     var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { _ in page }
+    }
+    var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if !m.loaded {
@@ -664,6 +680,7 @@ struct HomeView: View {
                             .fontWeight(.semibold).padding(.horizontal, 16).padding(.vertical, 9)
                             .foregroundStyle(Color(red: 0.55, green: 0.20, blue: 0.10)).background(.white, in: Capsule())
                     }.buttonStyle(.plain).disabled(m.busy).opacity(m.busy ? 0.6 : 1)
+                    if !m.status.courses.contains(where: { $0.selected }) { ghost(m.t("Escolher", "Choose"), "graduationcap.fill") { m.page = .mine } }
                     ghost(m.t("Pasta", "Folder"), "folder.fill") { m.open(m.status.root) }.help(m.status.root)
                     ghost(m.t("Linha do tempo", "Timeline"), "list.number") { m.open(m.status.root + "/_INDEX.html") }
                         .help(m.t("Tudo numerado na ordem de estudo", "Everything numbered in study order"))
@@ -691,6 +708,7 @@ struct HomeView: View {
                 Button(m.t("Copiar", "Copy")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(m.status.errors.joined(separator: "\n"), forType: .string) }
             }
             ForEach(Array(m.status.errors.prefix(6).enumerated()), id: \.offset) { Text("• " + $0.element).font(.callout).textSelection(.enabled) }
+            if m.status.errors.count > 6 { Text(m.t("e mais \(m.status.errors.count - 6). Use Copiar para ver todos.", "and \(m.status.errors.count - 6) more. Use Copy to see all.")).font(.callout) }
             Text(m.t("O app tenta de novo na próxima sincronização.", "The app retries on the next sync.")).font(.caption).foregroundStyle(.secondary)
         }.card()
     }
@@ -722,7 +740,7 @@ struct CourseRow: View {
                 Text(code.isEmpty ? detail : "\(code) · \(detail)").font(.caption).foregroundStyle(.secondary)
             }.opacity(course.selected ? 1 : 0.65)
             Spacer(minLength: 8)
-            Button { m.open(course.dir) } label: { Image(systemName: "folder.fill") }
+            Button { m.open(course.dir) } label: { Image(systemName: "folder.fill") }.accessibilityLabel(m.t("Abrir pasta", "Open folder"))
                 .buttonStyle(.borderless).disabled(course.dir.isEmpty)
                 .help(course.dir.isEmpty ? m.t("Sem arquivos baixados, por isso não há pasta", "No downloaded files, so there is no folder") : m.t("Abrir pasta", "Open folder"))
             if !other {
@@ -735,12 +753,18 @@ struct CourseRow: View {
                         Button(m.t("Automático", "Automatic")) { semester("") }
                     }
                     Button(m.t("Renumerar arquivos…", "Renumber files…")) { m.previewRenumber(course) }
-                } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24)
+                } label: { Image(systemName: "ellipsis") }.accessibilityLabel(m.t("Mais opções", "More options")).menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24)
                     .help(m.t("Trocar semestre ou renumerar", "Change semester or renumber"))
             }
             Toggle(course.name, isOn: Binding(get: { course.selected }, set: { m.select(course, $0, other: other) }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
         }.card(padding: 12)
+        .contextMenu {
+            Button(m.t("Abrir no Moodle", "Open in Moodle")) {
+                if let u = URL(string: "\(m.status.url)/course/view.php?id=\(course.id)"), ["https", "http"].contains(u.scheme ?? "") { NSWorkspace.shared.open(u) }
+            }
+            if !course.dir.isEmpty { Button(m.t("Abrir pasta", "Open folder")) { m.open(course.dir) } }
+        }
     }
     func semester(_ s: String) {
         m.set(["semester": [course.id, s]])
@@ -748,7 +772,7 @@ struct CourseRow: View {
     }
     func semesters() -> [String] {
         var all = Set(m.status.courses.compactMap { $0.semester })
-        ["M1 S1", "M1 S2", "M2 S1", "M2 S2"].forEach { all.insert($0) }
+        if all.isEmpty || all.contains(where: { $0.hasPrefix("M") }) { ["M1 S1", "M1 S2", "M2 S1", "M2 S2"].forEach { all.insert($0) } }
         return all.sorted()
     }
 }
@@ -783,7 +807,7 @@ struct CoursesView: View {
                         Button(other ? m.t("Procurar de novo", "Search again") : m.t("Atualizar lista", "Refresh list")) { other ? m.refreshCatalog() : m.refreshCourses() }.disabled(m.busy)
                     } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
                     Button { m.sync(others: other) } label: { Label(m.t("Baixar marcadas", "Download checked"), systemImage: "arrow.down.circle.fill") }
-                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(m.busy || !m.status.loggedIn)
+                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(m.busy || !m.status.loggedIn || !(other ? m.status.catalog : m.status.courses).contains { $0.selected })
                 }
             }.padding([.horizontal, .top], 24)
             if list.isEmpty {
@@ -832,13 +856,15 @@ struct NewsView: View {
                 Empty(art: "calm", title: m.t("Tudo calmo", "All quiet"),
                       text: m.search.isEmpty ? m.t("Quando um professor publicar algo, aparece aqui.", "When a teacher posts something, it shows up here.") : m.t("Nada com esse texto.", "Nothing with that text."))
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(days, id: \.0) { day in
-                            Text(dayName(day.0)).font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.top, 10)
-                            ForEach(day.1) { NewsRow(m: m, item: $0).card(padding: 12) }
-                        }
-                    }.padding([.horizontal, .bottom], 24)
+                TimelineView(.periodic(from: .now, by: 60)) { _ in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(days, id: \.0) { day in
+                                Text(dayName(day.0)).font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.top, 10)
+                                ForEach(day.1) { NewsRow(m: m, item: $0).card(padding: 12) }
+                            }
+                        }.padding([.horizontal, .bottom], 24)
+                    }
                 }
             }
         }.onAppear { m.unseen = 0 }
@@ -938,7 +964,7 @@ struct MainView: View {
     }
     func color(_ p: Page) -> Color { [Page.home: copper, .mine: indigo, .others: teal, .news: rose, .settings: gold][p] ?? copper }
     var connection: (String, Color) {
-        if m.busy { return (m.t("Sincronizando…", "Working…"), teal) }
+        if m.busy { return (m.t("Trabalhando…", "Working…"), teal) }
         if m.offline { return (m.t("Sem conexão", "Offline"), gold) }
         return m.status.loggedIn ? (m.t("Conectado", "Connected"), leaf) : (m.t("Desconectado", "Signed out"), .secondary)
     }
@@ -1025,7 +1051,7 @@ struct MainView: View {
                 Image(systemName: m.offline ? "wifi.slash" : "info.circle.fill").foregroundStyle(copper)
                 Text(m.message).lineLimit(2)
                 Spacer(minLength: 0)
-                Button { m.message = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                Button { m.message = "" } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel(m.t("Fechar aviso", "Dismiss"))
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 11)
