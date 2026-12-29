@@ -9,6 +9,13 @@ import AuthenticationServices
 struct Course: Decodable, Identifiable {
     let id: Int; let name: String; let semester: String?; let custom: Bool?
     var selected: Bool; let dir: String; let files: Int?; let category: String?; let mb: Double?
+    var teachers: [String]? = nil
+
+    // cada palavra pode estar no nome, no codigo ou no professor, em qualquer ordem e sem acento
+    func matches(_ query: String) -> Bool {
+        let text = ([name] + (teachers ?? [])).joined(separator: " ")
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains($0) }
+    }
 }
 struct News: Decodable, Identifiable {
     let id: Int; let kind: String; let course: String; let title: String; let path: String; let at: String
@@ -240,6 +247,13 @@ final class Model: ObservableObject {
         }
     }
 
+    // listas gravadas por versoes anteriores nao tem professores: busca uma vez por abertura do app
+    private var askedTeachers = false
+    func fetchTeachersOnce() {
+        guard !askedTeachers, !busy, status.loggedIn, status.courses.contains(where: { $0.teachers == nil }) else { return }
+        askedTeachers = true
+        refreshCourses()
+    }
     func refreshCourses() { job(t("Buscando suas disciplinas", "Fetching your courses"), "courses") { _ in } }
     func refreshCatalog() { job(t("Procurando disciplinas abertas", "Looking for open courses"), "catalog") { _ in } }
 
@@ -470,7 +484,7 @@ struct SearchField: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(prompt, text: $text).textFieldStyle(.plain)
+            TextField(prompt, text: $text).textFieldStyle(.plain).onExitCommand { text = "" }
             if !text.isEmpty { Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary) }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -738,6 +752,7 @@ struct CourseRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).fontWeight(.semibold).lineLimit(2)
                 Text(code.isEmpty ? detail : "\(code) · \(detail)").font(.caption).foregroundStyle(.secondary)
+                if let teachers = course.teachers, !teachers.isEmpty { teacherLine(teachers) }
             }.opacity(course.selected ? 1 : 0.65)
             Spacer(minLength: 8)
             Button { m.open(course.dir) } label: { Image(systemName: "folder.fill") }.accessibilityLabel(m.t("Abrir pasta", "Open folder"))
@@ -766,6 +781,27 @@ struct CourseRow: View {
             if !course.dir.isEmpty { Button(m.t("Abrir pasta", "Open folder")) { m.open(course.dir) } }
         }
     }
+    // clicar num professor mostra so as disciplinas dele
+    func teacherLine(_ names: [String]) -> some View {
+        let words = m.search.split(whereSeparator: \.isWhitespace)
+        let found = names.filter { n in words.contains { n.localizedStandardContains($0) } }
+        // o que casou com a busca vem primeiro, para nao ficar escondido no "+2"
+        let ordered = found + names.filter { !found.contains($0) }
+        return HStack(spacing: 6) {
+            Image(systemName: "person.fill").font(.system(size: 9)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            ForEach(ordered.prefix(3), id: \.self) { n in
+                Button { m.search = m.search == n ? "" : n } label: {
+                    Text(n).font(.caption.weight(found.contains(n) ? .bold : .medium)).lineLimit(1)
+                        .foregroundStyle(found.contains(n) ? copper : Color.secondary)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background((found.contains(n) ? copper : Color.primary).opacity(found.contains(n) ? 0.15 : 0.06), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(m.t("Ver as disciplinas de \(n)", "Show courses by \(n)"))
+            }
+            if ordered.count > 3 { Text("+\(ordered.count - 3)").font(.caption).foregroundStyle(.tertiary).help(ordered.dropFirst(3).joined(separator: ", ")) }
+        }
+    }
     func semester(_ s: String) {
         m.set(["semester": [course.id, s]])
         m.message = m.t("A pasta muda de lugar na próxima sincronização.", "The folder moves on the next sync.")
@@ -781,13 +817,14 @@ struct CoursesView: View {
     @ObservedObject var m: Model
     let other: Bool
     var list: [Course] {
-        (other ? m.status.catalog : m.status.courses).filter { m.search.isEmpty || $0.name.localizedCaseInsensitiveContains(m.search) }
+        (other ? m.status.catalog : m.status.courses).filter { $0.matches(m.search) }
     }
     var groups: [(String, [Course])] {
         Dictionary(grouping: list) { (other ? $0.category : $0.semester) ?? "—" }.sorted { $0.key < $1.key }
     }
     var summary: String {
         let all = other ? m.status.catalog : m.status.courses
+        if !m.search.isEmpty { return m.t("\(list.count) de \(all.count) com “\(m.search)”", "\(list.count) of \(all.count) match “\(m.search)”") }
         let chosen = all.filter { $0.selected }
         let base = m.t("\(chosen.count) de \(all.count) sendo baixadas", "\(chosen.count) of \(all.count) being downloaded")
         return other ? base + " · \(Int(chosen.reduce(0) { $0 + ($1.mb ?? 0) })) MB" : base
@@ -798,7 +835,7 @@ struct CoursesView: View {
                 PageHeader(title: other ? m.t("Outras disciplinas", "Other courses") : m.t("Minhas disciplinas", "My courses"),
                            subtitle: other ? m.t("Só as abertas a visitantes, sem senha e sem matrícula. Muitos pedidos saem da sua conta: confira as regras de TI da escola. ", "Only those open to guests, no password, no enrolment. Many requests come from your account: check the school IT rules. ") + summary : summary)
                 HStack(spacing: 8) {
-                    SearchField(prompt: m.t("Buscar disciplina…", "Search courses…"), text: $m.search).frame(maxWidth: 260)
+                    SearchField(prompt: m.t("Disciplina ou professor…", "Course or teacher…"), text: $m.search).frame(maxWidth: 260)
                     Spacer()
                     Menu {
                         Button(m.t("Marcar todas", "Check all")) { m.select(list.map { $0.id }, true, other: other) }
@@ -809,11 +846,17 @@ struct CoursesView: View {
                     Button { m.sync(others: other) } label: { Label(m.t("Baixar marcadas", "Download checked"), systemImage: "arrow.down.circle.fill") }
                         .buttonStyle(.borderedProminent).controlSize(.large).disabled(m.busy || !m.status.loggedIn || !(other ? m.status.catalog : m.status.courses).contains { $0.selected })
                 }
+                if other && m.status.catalog.contains(where: { $0.teachers == nil }) {
+                    Text(m.t("Para buscar por professor aqui, use ⋯ → Procurar de novo.", "To search by teacher here, use ⋯ → Search again."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }.padding([.horizontal, .top], 24)
+            .onAppear { if !other { m.fetchTeachersOnce() } }
+            .onChange(of: m.status.courses.count) { if !other { m.fetchTeachersOnce() } }
             if list.isEmpty {
                 VStack {
                     Empty(art: "calm", title: m.t("Nada por aqui", "Nothing here"),
-                          text: !m.search.isEmpty ? m.t("Nenhuma disciplina com esse nome.", "No course with that name.")
+                          text: !m.search.isEmpty ? m.t("Nenhuma disciplina ou professor com esse nome.", "No course or teacher with that name.")
                               : other ? m.t("Procure as disciplinas abertas da escola.", "Look for the school's open courses.") : m.t("Atualize a lista para buscar suas disciplinas.", "Refresh the list to fetch your courses."))
                     if m.search.isEmpty {
                         Button(other ? m.t("Procurar", "Search") : m.t("Atualizar lista", "Refresh list")) { other ? m.refreshCatalog() : m.refreshCourses() }.disabled(m.busy).padding(.bottom, 24)

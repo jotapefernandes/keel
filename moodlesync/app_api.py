@@ -81,6 +81,17 @@ def _shown(text) -> str:
     return str(text or "").translate(_BIDI)
 
 
+def _teachers(info: dict) -> list:
+    """Professores que o Moodle publica na disciplina ('contacts'), sem repeticao."""
+    names = (tree._name(c.get("fullname")) for c in info.get("contacts") or [])
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def _teacher_names(row: dict):
+    """None = lista gravada antes de guardarmos professores (o app busca de novo)."""
+    return [_shown(n) for n in row["teachers"]] if "teachers" in row else None
+
+
 def _tighten(folder: Path) -> None:
     """Arquivos de estado antigos passam a ser legiveis so pelo dono."""
     for path in folder.glob("*.json"):
@@ -111,8 +122,8 @@ def status(cfg: Config, _data) -> dict:
         label = layout.semester_label(c, c.get("category"), overrides)
         courses.append(dict(
             id=c["id"], name=_shown(c["name"]), semester=label, custom=c["id"] in overrides,
-            selected=c["id"] in cfg.course_ids, **stored.get(c["id"], {"dir": "", "files": 0})))
-    catalog = [dict(c, selected=c["id"] in cfg.extra_ids, **stored.get(c["id"], {"dir": ""}))
+            teachers=_teacher_names(c), selected=c["id"] in cfg.course_ids, **stored.get(c["id"], {"dir": "", "files": 0})))
+    catalog = [dict(c, teachers=_teacher_names(c), selected=c["id"] in cfg.extra_ids, **stored.get(c["id"], {"dir": ""}))
                for c in _read(cfg, "catalog.json")]
     last = _read(cfg, "last.json") or {}
     return {
@@ -136,7 +147,8 @@ def courses(cfg: Config, _data) -> dict:
     known = _read(cfg, "courses.json")
     rows = [{"id": int(c["id"]), "name": tree._name(c.get("fullname")) or str(c["id"]),
              "startdate": int(c.get("startdate") or 0),
-             "category": tree._name(meta.get(int(c["id"]), {}).get("categoryname"))} for c in mine]
+             "category": tree._name(meta.get(int(c["id"]), {}).get("categoryname")),
+             "teachers": _teachers(meta.get(int(c["id"]), {}))} for c in mine]
     _write(cfg, "courses.json", sorted(rows, key=lambda r: r["name"].casefold()))
     cfg = _cfg()  # M4: nao desfaz ajustes feitos enquanto a lista era buscada
     if not known:  # primeira vez: marca todas as minhas
@@ -166,7 +178,7 @@ def catalog(cfg: Config, _data) -> dict:
             continue
         if not files:
             continue  # nada para baixar: nao polui o catalogo nem cria pasta vazia
-        rows.append({"id": int(course["id"]), "name": name,
+        rows.append({"id": int(course["id"]), "name": name, "teachers": _teachers(course),
                      "category": tree._name(course.get("categoryname")), "files": len(files),
                      "mb": round(sum(f.get("filesize") or 0 for f in files) / 1048576, 1)})
         time.sleep(0.2)
