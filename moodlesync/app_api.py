@@ -208,9 +208,6 @@ def catalog(cfg: Config, _data) -> dict:
     return {"count": len(rows)}
 
 
-SEARCH_PAGE = 15  # cada resultado custa ate 3 pedidos ao Moodle
-
-
 def _yes(value) -> bool:
     return value in (True, 1, "1", "true")
 
@@ -246,33 +243,53 @@ def _enrolled_ids(client) -> set:
     return {int(c["id"]) for c in client.courses(client.site_info()["userid"])}
 
 
-def search(cfg: Config, data: dict) -> dict:
-    """Procura no catalogo do Moodle e diz se da para se matricular sozinho. So le."""
-    query = str(data.get("query") or "").strip()[:100]
-    if len(query) < 2:
-        raise MoodleError("short", tr("digite pelo menos 2 letras", "type at least 2 letters"))
-    page = max(0, int(data.get("page") or 0))
+def _fetch_all(cfg: Config) -> dict:
     client = _client(cfg)
-    mine = _enrolled_ids(client)
-    try:
-        found = client.search_courses(query, page, SEARCH_PAGE)
-    except MoodleError as error:
-        if error.code != "accessexception":
-            raise
-        raise MoodleError("nosearch", tr("o seu Moodle não deixa o app buscar disciplinas",
-                                         "your Moodle does not let the app search courses"))
+    mine = sorted(_enrolled_ids(client))
     rows = []
-    for course in found.get("courses", []):
+    for course in client.courses_by_field():
+        if course.get("format") == "site":  # a pagina inicial do Moodle nao e disciplina
+            continue
         course_id = int(course["id"])
-        enrol, reason = ("enrolled", "") if course_id in mine else _self_enrol(client, course)
         summary = " ".join("".join(tree._parse(course.get("summary")).text).split())
-        rows.append({"id": course_id, "name": _shown(tree._name(course.get("fullname")) or str(course_id)),
-                     "category": _shown(tree._name(course.get("categoryname"))),
-                     "teachers": [_shown(n) for n in _teachers(course)], "summary": _shown(summary)[:300],
-                     "enrol": enrol, "reason": reason,
-                     "url": "%s/enrol/index.php?id=%d" % (cfg.base_url, course_id)})
-    return {"courses": rows, "total": int(found.get("total") or len(rows)), "page": page,
-            "more": (page + 1) * SEARCH_PAGE < int(found.get("total") or 0)}
+        rows.append({"id": course_id, "name": tree._name(course.get("fullname")) or str(course_id),
+                     "category": tree._name(course.get("categoryname")), "teachers": _teachers(course),
+                     "summary": summary[:300],
+                     "methods": [m for m in course.get("enrollmentmethods") or [] if m in ("self", "guest")]})
+    data = {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "mine": mine, "courses": rows}
+    _write(cfg, "browse.json", data)
+    return data
+
+
+def browse(cfg: Config, data: dict) -> dict:
+    """Todas as disciplinas que o Moodle mostra ao usuario. So le."""
+    saved = None if data.get("refresh") else _read(cfg, "browse.json")
+    saved = saved or _fetch_all(cfg)
+    mine = set(saved["mine"]) | {c["id"] for c in _read(cfg, "courses.json")}
+    rows = []
+    for c in saved["courses"]:
+        if c["id"] in mine:
+            enrol = "enrolled"
+        else:  # a lista so diz quais jeitos existem; se da para entrar e conferido por disciplina
+            enrol = "check" if "self" in c["methods"] else "checkguest" if "guest" in c["methods"] else "no"
+        rows.append({"id": c["id"], "name": _shown(c["name"]), "category": _shown(c["category"]),
+                     "teachers": [_shown(n) for n in c["teachers"]], "summary": _shown(c["summary"]),
+                     "enrol": enrol, "reason": "",
+                     "url": "%s/enrol/index.php?id=%d" % (cfg.base_url, c["id"])})
+    rows.sort(key=lambda r: r["name"].casefold())
+    return {"courses": rows, "at": saved["at"]}
+
+
+def enrol_status(cfg: Config, data: dict) -> dict:
+    """Confere a matricula propria das disciplinas que estao na tela."""
+    known = {c["id"]: c for c in (_read(cfg, "browse.json") or {}).get("courses", [])}
+    client = _client(cfg)
+    out = []
+    for course_id in [int(i) for i in data.get("courses", [])][:10]:  # ate 3 pedidos cada
+        if course_id in known:
+            enrol, reason = _self_enrol(client, {"id": course_id, "enrollmentmethods": known[course_id]["methods"]})
+            out.append({"id": course_id, "enrol": enrol, "reason": reason})
+    return {"states": out}
 
 
 def enrol_check(cfg: Config, data: dict) -> dict:
@@ -321,7 +338,7 @@ def _move_root(cfg: Config, new: Path) -> None:
 def _forget_site(cfg: Config) -> None:
     """Troca de Moodle: apaga o token antigo e guarda o banco de lado. Os arquivos baixados ficam."""
     keychain.delete_token(cfg.base_url)
-    for name in ("courses.json", "catalog.json", "last.json", "passport.json"):
+    for name in ("courses.json", "catalog.json", "browse.json", "last.json", "passport.json"):
         try:
             (cfg.state_dir / name).unlink()
         except FileNotFoundError:
@@ -418,7 +435,7 @@ def renumber(cfg: Config, data: dict) -> dict:
 
 
 COMMANDS = {
-    "status": status, "files": files, "search": search, "enrol-check": enrol_check, "courses": courses, "catalog": catalog, "sync": run_sync,
+    "status": status, "files": files, "browse": browse, "enrol-status": enrol_status, "enrol-check": enrol_check, "courses": courses, "catalog": catalog, "sync": run_sync,
     "settings": settings, "login-url": login_url, "login-finish": login_finish,
     "logout": logout, "renumber": renumber, "update": run_update,
 }

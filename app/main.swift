@@ -27,8 +27,13 @@ struct FileItem: Decodable, Identifiable {
 }
 struct Found: Decodable, Identifiable {
     let id: Int; let name: String; let category: String; let teachers: [String]; let summary: String
-    var enrol: String; let reason: String; let url: String
+    var enrol: String; var reason: String; let url: String
     var canJoin: Bool { enrol == "open" || enrol == "key" }
+
+    func matches(_ query: String) -> Bool {
+        let text = ([name, category] + teachers).joined(separator: " ")
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedStandardContains($0) }
+    }
 }
 struct News: Decodable, Identifiable {
     let id: Int; let kind: String; let course: String; let title: String; let path: String; let at: String
@@ -106,14 +111,14 @@ final class Model: ObservableObject {
     @Published var fileCourse: Int? = nil
     @Published var enrollQuery = ""
     @Published var found: [Found]? = nil
-    @Published var foundTotal = 0
-    @Published var foundMore = false
+    @Published var foundAt = ""
     @Published var searching = false
     @Published var onlyJoinable = false
-    var foundQuery = "", foundPage = 0, searchNumber = 0
+    @Published var byTeacher = false
+    @Published var enrollTeacher: String? = nil
+    var statusQueue: [Int] = [], statusBusy = false, listNumber = 0
     @Published var pendingEnrol: Set<Int> = []
     @Published var searchError = ""
-    @Published var recentSearches = UserDefaults.standard.stringArray(forKey: "recentSearches") ?? []
     @Published var renumberCourse: Course? = nil
     @Published var renumberMoves: [[String: String]] = []
     @Published var loaded = false
@@ -224,26 +229,47 @@ final class Model: ObservableObject {
         if r.code == "auth" || r.code == "invalidtoken" { status.loggedIn = false; page = .home }
     }
 
-    func searchCourses(more: Bool = false) {
-        let query = more ? foundQuery : enrollQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard query.count >= 2, !searching else { return }
-        searching = true; searchNumber += 1; searchError = ""
-        let number = searchNumber
-        engine("search", ["query": query, "page": more ? foundPage + 1 : 0]) { data, r in
-            guard number == self.searchNumber else { return }
+    // a lista toda fica guardada; so volta ao Moodle na primeira vez ou em "Atualizar"
+    func loadCourses(refresh: Bool = false) {
+        guard !searching else { return }
+        searching = true; searchError = ""; listNumber += 1
+        let number = listNumber
+        engine("browse", ["refresh": refresh]) { data, r in
+            guard number == self.listNumber else { return }
             self.searching = false
-            struct Out: Decodable { let courses: [Found]; let total: Int; let page: Int; let more: Bool }
+            struct Out: Decodable { let courses: [Found]; let at: String }
             if r.ok == true, let out = try? JSONDecoder().decode(Out.self, from: data) {
-                let old = more ? (self.found ?? []) : []
-                self.found = old + out.courses.filter { c in !old.contains { $0.id == c.id } }
-                self.foundQuery = query; self.foundPage = out.page; self.foundMore = out.more; self.foundTotal = out.total
+                self.found = out.courses; self.foundAt = out.at; self.statusQueue = []
                 self.offline = false; self.message = ""
-                self.recentSearches = Array(([query] + self.recentSearches.filter { $0.caseInsensitiveCompare(query) != .orderedSame }).prefix(5))
-                UserDefaults.standard.set(self.recentSearches, forKey: "recentSearches")
-            } else {
-                if !more { self.found = nil; self.searchError = r.error ?? "?" }
-                self.fail(r)
+            } else { self.searchError = r.error ?? "?"; self.fail(r) }
+        }
+    }
+    func forgetCourses() { listNumber += 1; searching = false; found = nil; searchError = ""; enrollTeacher = nil; statusQueue = []; pendingEnrol = [] }
+    // confere so o que aparece na tela, em lotes, para nao bombardear o Moodle
+    func needStatus(_ course: Found) {
+        guard course.enrol.hasPrefix("check"), !statusQueue.contains(course.id) else { return }
+        statusQueue.append(course.id)
+        if !statusBusy { statusBusy = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.nextStatus() } }
+    }
+    private func nextStatus() {
+        let batch = Array(statusQueue.suffix(8))  // o que apareceu por ultimo e o que esta sendo visto
+        guard !batch.isEmpty else { statusBusy = false; return }
+        let number = listNumber
+        engine("enrol-status", ["courses": batch]) { data, r in
+            struct State: Decodable { let id: Int; let enrol: String; let reason: String }
+            struct Out: Decodable { let states: [State] }
+            self.statusQueue.removeAll { batch.contains($0) }
+            guard number == self.listNumber, r.ok == true, let out = try? JSONDecoder().decode(Out.self, from: data) else {
+                self.statusQueue = []; self.statusBusy = false
+                if number == self.listNumber && r.ok != true { self.fail(r) }
+                return
             }
+            var list = self.found ?? []
+            for s in out.states {
+                if let i = list.firstIndex(where: { $0.id == s.id }) { list[i].enrol = s.enrol; list[i].reason = s.reason }
+            }
+            self.found = list
+            self.nextStatus()
         }
     }
     // a matricula e feita na pagina do proprio Moodle: o Keel so le
@@ -979,6 +1005,8 @@ struct FoundRow: View {
         case "key": return ("key.fill", m.t("Matrícula própria, com chave de inscrição", "Self-enrolment with an enrolment key"), gold)
         case "closed": return ("lock.fill", m.t("Matrícula própria fechada para você", "Self-enrolment is closed to you"), rose)
         case "guest": return ("eye.fill", m.t("Sem matrícula própria, mas aceita visitante", "No self-enrolment, but guests can view"), teal)
+        case "check": return ("hourglass", m.t("Tem matrícula própria: conferindo…", "Has self-enrolment: checking…"), .secondary)
+        case "checkguest": return ("hourglass", m.t("Conferindo…", "Checking…"), .secondary)
         case "no": return ("lock.fill", m.t("Sem matrícula própria: fale com o professor ou a secretaria", "No self-enrolment: ask the teacher or the registrar"), .secondary)
         default: return ("questionmark.circle", m.t("Não deu para verificar: veja na página", "Could not check: see the page"), .secondary)
         }
@@ -991,8 +1019,19 @@ struct FoundRow: View {
             Monogram(id: course.id, name: splitName(course.name).0)
             VStack(alignment: .leading, spacing: 4) {
                 Text(splitName(course.name).0).font(.body.weight(.semibold))
-                Text([code, detail, course.teachers.prefix(3).joined(separator: ", ")].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text([code, detail].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                if !course.teachers.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.fill").font(.system(size: 9)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                        ForEach(course.teachers.prefix(3), id: \.self) { n in
+                            Button { m.enrollTeacher = n; m.enrollQuery = "" } label: {
+                                Text(n).font(.caption.weight(.medium)).lineLimit(1).foregroundStyle(m.enrollTeacher == n ? copper : Color.secondary)
+                                    .padding(.horizontal, 7).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: Capsule())
+                            }.buttonStyle(.plain).help(m.t("Ver as disciplinas de \(n)", "Show courses by \(n)"))
+                        }
+                        if course.teachers.count > 3 { Text("+\(course.teachers.count - 3)").font(.caption).foregroundStyle(.tertiary).help(course.teachers.dropFirst(3).joined(separator: ", ")) }
+                    }
+                }
                 if !course.summary.isEmpty { Text(course.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2).help(course.summary) }
                 Label(text, systemImage: symbol).font(.caption.weight(.semibold)).foregroundStyle(color)
                     .padding(.horizontal, 8).padding(.vertical, 3).background(color.opacity(0.13), in: Capsule())
@@ -1016,80 +1055,98 @@ struct FoundRow: View {
 
 struct EnrollView: View {
     @ObservedObject var m: Model
-    // primeiro o que da para fazer agora; dentro de cada grupo, a ordem do Moodle
+    var all: [Found] { m.found ?? [] }
     var list: [Found] {
-        let rank = ["open": 0, "key": 1, "guest": 2, "closed": 3, "enrolled": 4, "no": 5]
-        return (m.found ?? []).filter { !m.onlyJoinable || $0.canJoin }.enumerated()
-            .sorted { (rank[$0.element.enrol] ?? 6, $0.offset) < (rank[$1.element.enrol] ?? 6, $1.offset) }.map { $0.element }
+        all.filter { c in
+            (m.enrollTeacher == nil || c.teachers.contains(m.enrollTeacher!))
+                && (!m.onlyJoinable || c.canJoin || c.enrol == "check") && c.matches(m.enrollQuery)
+        }
     }
-    func siteSearch() {
-        var parts = URLComponents(string: m.status.url + "/course/search.php")
-        parts?.queryItems = [URLQueryItem(name: "search", value: m.enrollQuery)]
-        if let url = parts?.url, ["https", "http"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
+    var teachers: [(String, Int)] {
+        var count: [String: Int] = [:]
+        for c in all where !m.onlyJoinable || c.canJoin || c.enrol == "check" { for n in c.teachers { count[n, default: 0] += 1 } }
+        let words = m.enrollQuery.split(whereSeparator: \.isWhitespace)
+        return count.filter { t in words.allSatisfy { t.key.localizedStandardContains($0) } }
+            .map { ($0.key, $0.value) }.sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }
     }
+    var showTeachers: Bool { m.byTeacher && m.enrollTeacher == nil }
     var subtitle: String {
-        guard let found = m.found else { return m.t("Procure no Moodle e veja se dá para entrar sozinho", "Search Moodle and see whether you can join on your own") }
-        return m.t("\(found.count) de \(m.foundTotal) para “\(m.foundQuery)” · \(found.filter { $0.canJoin }.count) com matrícula própria",
-                   "\(found.count) of \(m.foundTotal) for “\(m.foundQuery)” · \(found.filter { $0.canJoin }.count) open to self-enrolment")
+        if m.found == nil { return m.t("Todas as disciplinas do seu Moodle, para escolher", "Every course on your Moodle, ready to pick") }
+        if showTeachers { return m.t("\(teachers.count) professores · escolha um", "\(teachers.count) teachers · pick one") }
+        return m.t("\(list.count) de \(all.count) disciplinas · atualizado em \(localDate(m.foundAt))", "\(list.count) of \(all.count) courses · updated \(localDate(m.foundAt))")
+    }
+    func sitePage() {
+        if let url = URL(string: m.status.url + "/course/index.php"), ["https", "http"].contains(url.scheme ?? "") { NSWorkspace.shared.open(url) }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 12) {
-                PageHeader(title: m.t("Matrícula", "Enrol"), subtitle: subtitle)
-                HStack(spacing: 8) {
-                    SearchField(prompt: m.t("Nome ou código da disciplina…", "Course name or code…"), text: $m.enrollQuery)
-                        .frame(maxWidth: 300).onSubmit { m.searchCourses() }
-                    Button(m.t("Buscar", "Search")) { m.searchCourses() }
-                        .disabled(m.searching || m.enrollQuery.trimmingCharacters(in: .whitespacesAndNewlines).count < 2)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top) {
+                    PageHeader(title: m.t("Matrícula", "Enrol"), subtitle: subtitle)
+                    Spacer(minLength: 8)
                     if m.searching { ProgressView().controlSize(.small) }
+                    Button { m.loadCourses(refresh: true) } label: { Label(m.t("Atualizar lista", "Refresh list"), systemImage: "arrow.clockwise") }.disabled(m.searching)
+                }
+                HStack(spacing: 8) {
+                    Picker("", selection: Binding(get: { m.byTeacher }, set: { m.byTeacher = $0; m.enrollTeacher = nil; m.enrollQuery = "" })) {
+                        Text(m.t("Disciplinas", "Courses")).tag(false)
+                        Text(m.t("Por professor", "By teacher")).tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                    SearchField(prompt: showTeachers ? m.t("Filtrar professores…", "Filter teachers…") : m.t("Filtrar a lista…", "Filter the list…"), text: $m.enrollQuery).frame(maxWidth: 220)
                     Spacer(minLength: 0)
-                    Toggle(m.t("Só com matrícula própria", "Self-enrolment only"), isOn: $m.onlyJoinable).toggleStyle(.checkbox)
+                    Toggle(m.t("Só as que dá para entrar", "Only ones I can join"), isOn: $m.onlyJoinable).toggleStyle(.checkbox)
+                }
+                if let teacher = m.enrollTeacher {
+                    Button { m.enrollTeacher = nil; m.enrollQuery = "" } label: {
+                        Label(teacher, systemImage: "xmark.circle.fill").font(.callout.weight(.semibold)).foregroundStyle(copper)
+                            .padding(.horizontal, 10).padding(.vertical, 4).background(copper.opacity(0.14), in: Capsule())
+                    }.buttonStyle(.plain).help(m.t("Tirar o filtro de professor", "Remove the teacher filter"))
                 }
             }.padding([.horizontal, .top], 24)
             if m.found == nil {
                 VStack(spacing: 10) {
                     Art(name: "calm", size: 170)
-                    Text(m.searching ? m.t("Procurando…", "Searching…")
-                         : m.searchError.isEmpty ? m.t("Ache uma disciplina", "Find a course") : m.t("A busca não funcionou", "The search failed"))
+                    Text(m.searchError.isEmpty ? m.t("Buscando as disciplinas…", "Fetching the courses…") : m.t("Não deu para trazer a lista", "Could not get the list"))
                         .font(.title3.weight(.semibold))
-                    Text(m.searching ? m.t("Verificando a matrícula de cada uma.", "Checking enrolment for each one.")
-                         : m.searchError.isEmpty ? m.t("Digite o nome ou o código e aperte Enter.", "Type a name or code and press Return.") : m.searchError)
+                    Text(m.searchError.isEmpty ? m.t("Só na primeira vez. Depois a lista abre na hora.", "Only the first time. After that the list opens instantly.") : m.searchError)
                         .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
-                    if !m.searching && !m.searchError.isEmpty {
-                        Button(m.t("Buscar no site do Moodle", "Search on the Moodle website")) { siteSearch() }
-                    } else if !m.searching && !m.recentSearches.isEmpty {
-                        HStack(spacing: 6) {
-                            Text(m.t("Recentes:", "Recent:")).font(.caption).foregroundStyle(.secondary)
-                            ForEach(m.recentSearches, id: \.self) { q in
-                                Button { m.enrollQuery = q; m.searchCourses() } label: {
-                                    Text(q).font(.caption.weight(.medium)).lineLimit(1).padding(.horizontal, 9).padding(.vertical, 4)
-                                        .background(Color.primary.opacity(0.07), in: Capsule())
-                                }.buttonStyle(.plain)
-                            }
-                        }.padding(.top, 4)
+                    if !m.searchError.isEmpty {
+                        HStack {
+                            Button(m.t("Tentar de novo", "Try again")) { m.loadCourses() }
+                            Button(m.t("Abrir no site do Moodle", "Open on the Moodle website")) { sitePage() }
+                        }
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(list) { FoundRow(m: m, course: $0) }
-                        if list.isEmpty {
-                            Text((m.found ?? []).isEmpty ? m.t("Nenhuma disciplina encontrada. Tente uma palavra só, ou o código.", "No course found. Try a single word, or the code.")
-                                 : m.t("Nenhuma destas aceita matrícula própria.", "None of these allows self-enrolment."))
-                                .foregroundStyle(.secondary).padding(.top, 30)
+                    LazyVStack(spacing: showTeachers ? 6 : 8) {
+                        if showTeachers {
+                            ForEach(teachers, id: \.0) { t in
+                                Button { m.enrollTeacher = t.0; m.enrollQuery = "" } label: {
+                                    HStack(spacing: 12) {
+                                        IconTile(symbol: "person.fill", color: tileColors[abs(t.0.unicodeScalars.reduce(0) { $0 + Int($1.value) }) % tileColors.count], size: 32)
+                                        Text(t.0).fontWeight(.medium).lineLimit(1)
+                                        Spacer(minLength: 8)
+                                        Text(t.1 == 1 ? m.t("1 disciplina", "1 course") : m.t("\(t.1) disciplinas", "\(t.1) courses")).font(.caption).foregroundStyle(.secondary)
+                                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                    }.contentShape(Rectangle()).card(padding: 10)
+                                }.buttonStyle(.plain)
+                            }
+                        } else {
+                            ForEach(list) { c in FoundRow(m: m, course: c).onAppear { m.needStatus(c) } }
                         }
-                        if m.foundMore {
-                            let left = max(0, m.foundTotal - (m.found?.count ?? 0))
-                            Button(m.t("Mostrar mais (faltam \(left))", "Show more (\(left) left)")) { m.searchCourses(more: true) }.disabled(m.searching).padding(.top, 6)
+                        if showTeachers ? teachers.isEmpty : list.isEmpty {
+                            Text(showTeachers ? m.t("Nenhum professor com esse nome. O Moodle pode não informar professores.", "No teacher with that name. Moodle may not list teachers.")
+                                              : m.t("Nenhuma disciplina com esse filtro.", "No course with this filter."))
+                                .foregroundStyle(.secondary).padding(.top, 30)
                         }
                     }.padding([.horizontal, .bottom], 24)
                 }
             }
         }
-        .onChange(of: m.enrollQuery) {
-            if m.enrollQuery.isEmpty { m.searchNumber += 1; m.searching = false; m.found = nil; m.searchError = "" }
-        }
-        .onAppear { m.recheckEnrol() }
+        .onChange(of: m.status.url) { m.forgetCourses(); m.loadCourses() }
+        .onChange(of: m.status.loggedIn) { if !m.status.loggedIn { m.forgetCourses() } }
+        .onAppear { if m.found == nil && m.status.loggedIn { m.loadCourses() }; m.recheckEnrol() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in m.recheckEnrol() }
     }
 }

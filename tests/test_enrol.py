@@ -1,4 +1,4 @@
-"""Busca de disciplinas e se da para se matricular sozinho."""
+"""Lista de disciplinas e se da para se matricular sozinho."""
 import os
 import tempfile
 import unittest
@@ -16,11 +16,11 @@ class Stub:
     def courses(self, userid):
         return [{"id": 1}]
 
-    def search_courses(self, query, page, per_page):
+    def courses_by_field(self, ids=None):
         ways = {1: ["self"], 2: ["self"], 3: ["self"], 4: ["self"], 5: ["manual", "guest"], 6: ["manual"], 7: ["self"]}
-        return {"total": 20, "courses": [
+        return [{"id": 99, "fullname": "Site", "format": "site"}] + [
             {"id": i, "fullname": "Curso %d" % i, "categoryname": "M1", "enrollmentmethods": w,
-             "summary": "<p>Um <b>resumo</b></p>"} for i, w in ways.items()]}
+             "contacts": [{"fullname": "Ana Souza"}], "summary": "<p>Um <b>resumo</b></p>"} for i, w in ways.items()]
 
     def enrolment_methods(self, course_id):
         if course_id == 7:
@@ -36,19 +36,21 @@ class Stub:
 
 
 class Enrol(unittest.TestCase):
-    def test_each_result_says_whether_one_can_join(self):
+    def test_every_course_is_listed_and_checked_only_on_demand(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.dict(os.environ, {"MOODLESYNC_STATE_DIR": tmp}), \
                 mock.patch.object(app_api, "_client", lambda cfg: Stub()):
             cfg = Config("https://x.test", Path(tmp) / "root", Path(tmp), ())
-            out = app_api.search(cfg, {"query": " redes "})
-            rows = {r["id"]: r for r in out["courses"]}
+            rows = {r["id"]: r for r in app_api.browse(cfg, {})["courses"]}
             self.assertEqual({i: r["enrol"] for i, r in rows.items()},
-                             {1: "enrolled", 2: "open", 3: "key", 4: "closed", 5: "guest", 6: "no", 7: "unknown"})
-            self.assertEqual(rows[4]["reason"], "Inscrições encerradas")
+                             {1: "enrolled", 2: "check", 3: "check", 4: "check", 5: "checkguest", 6: "no", 7: "check"})
+            self.assertEqual(rows[2]["teachers"], ["Ana Souza"])
             self.assertEqual(rows[2]["summary"], "Um resumo")
             self.assertEqual(rows[2]["url"], "https://x.test/enrol/index.php?id=2")
-            self.assertTrue(out["more"])
+            states = {s["id"]: s for s in app_api.enrol_status(cfg, {"courses": [2, 3, 4, 5, 7, 555]})["states"]}
+            self.assertEqual({i: s["enrol"] for i, s in states.items()},
+                             {2: "open", 3: "key", 4: "closed", 5: "guest", 7: "unknown"})
+            self.assertEqual(states[4]["reason"], "Inscrições encerradas")
+            with mock.patch.object(app_api, "_client", lambda cfg: self.fail("a lista guardada basta")):
+                self.assertEqual(len(app_api.browse(cfg, {})["courses"]), 7)
             self.assertTrue(app_api.enrol_check(cfg, {"course": 1})["enrolled"])
-            with self.assertRaises(MoodleError):
-                app_api.search(cfg, {"query": "a"})

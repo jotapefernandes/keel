@@ -185,10 +185,6 @@ class MoodleClient:
         return self.call("core_course_get_courses_by_field", field="ids",
                          value=",".join(str(i) for i in ids))["courses"]
 
-    def search_courses(self, query: str, page: int, per_page: int) -> dict:
-        return self.call("core_course_search_courses", criterianame="search",
-                         criteriavalue=query, page=page, perpage=per_page)
-
     def enrolment_methods(self, course_id: int) -> list[dict]:
         return self.call("core_enrol_get_course_enrolment_methods", courseid=course_id)
 
