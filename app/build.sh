@@ -29,13 +29,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Mostrar aulas, salas e provas do calendário da escola. O Keel só lê.</string>
   <key>CFBundleURLTypes</key><array><dict>
     <key>CFBundleURLName</key><string>Keel</string>
     <key>CFBundleURLSchemes</key><array><string>moodlesync</string></array>
   </dict></array>
 </dict></plist>
 PLIST
-codesign --force --options runtime --sign - "$APP"
+# com o runtime protegido, o Calendario so abre com este direito na assinatura
+cat > "$BUILD/keel.entitlements" <<ENT
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.personal-information.calendars</key><true/></dict></plist>
+ENT
+codesign --force --options runtime --entitlements "$BUILD/keel.entitlements" --sign - "$APP"
 mkdir -p "$HOME/Applications"
 rm -rf "$HOME/Applications/Keel.app"
 ditto "$APP" "$HOME/Applications/Keel.app"

@@ -57,5 +57,9 @@ def my_folder() -> str:
     return tr("Minhas disciplinas", "My courses")
 
 
+def finished_folder() -> str:
+    return tr("Finalizadas", "Finished")
+
+
 def others_folder() -> str:
     return tr("Outras disciplinas", "Other courses")

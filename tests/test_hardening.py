@@ -56,7 +56,7 @@ class Hardening(unittest.TestCase):
                 app_api.settings(cfg, {"url": "new.test"})
             new = config.load(state)
             self.assertEqual((new.base_url, new.course_ids, new.extra_ids), ("https://new.test", (), ()))
-            self.assertEqual(gone, ["https://old.test"])
+            self.assertEqual(gone, ["https://old.test", "agenda:https://old.test"])
             self.assertFalse((state / "courses.json").exists() or (state / "state.db").exists())
             self.assertEqual(len(list(state.glob("state-*.db"))), 1)
 

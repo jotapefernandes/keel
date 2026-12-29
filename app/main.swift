@@ -4,6 +4,7 @@ import UserNotifications
 import ServiceManagement
 import AuthenticationServices
 import NaturalLanguage
+import EventKit
 #if canImport(Translation)
 import Translation
 #endif
@@ -14,6 +15,7 @@ struct Course: Decodable, Identifiable {
     let id: Int; let name: String; let semester: String?; let custom: Bool?
     var selected: Bool; let dir: String; let files: Int?; let category: String?; let mb: Double?
     var teachers: [String]? = nil
+    var state: String? = nil  // "ongoing" | "finished", pelo calendario
 
     // cada palavra pode estar no nome, no codigo ou no professor, em qualquer ordem e sem acento
     func matches(_ query: String) -> Bool {
@@ -39,6 +41,40 @@ struct Found: Decodable, Identifiable {
         return Cross.match(query, in: text)
     }
 }
+struct AgendaEvent: Decodable, Identifiable {
+    let title: String; let subject: String; let start: String; let end: String; let location: String; let course: Int?; let exam: Bool
+    var id: String { start + title }
+    var startDate: Date { agendaDate(start) }
+    var endDate: Date { agendaDate(end) }
+    var session: String { title.hasPrefix(subject + " - ") ? String(title.dropFirst(subject.count + 3)) : title }
+}
+struct Agenda: Decodable {
+    struct Unknown: Decodable, Identifiable { let name: String; let key: String; let count: Int; let start: String; var id: String { key } }
+    struct Choice: Decodable, Identifiable { let id: Int; let name: String }
+    let events: [AgendaEvent]; let exams: [AgendaEvent]; let unknown: [Unknown]; let courses: [Choice]
+    let source: String; let at: String; let count: Int; let hasLink: Bool; let zone: String
+}
+func agendaDate(_ text: String) -> Date { ISO8601DateFormatter().date(from: text) ?? .distantPast }
+
+// Calendario do Mac: a reserva quando o link nao responde. So le.
+enum MacCalendar {
+    static let store = EKEventStore()
+    static var allowed: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+    static func request(_ done: @escaping (Bool) -> Void) {
+        store.requestFullAccessToEvents { ok, _ in DispatchQueue.main.async { store.reset(); done(ok) } }
+    }
+    static var names: [String] { allowed ? Array(Set(store.calendars(for: .event).map(\.title))).sorted() : [] }
+    static func events(_ name: String) -> [[String: String]] {
+        let chosen = store.calendars(for: .event).filter { $0.title == name }
+        guard allowed, !chosen.isEmpty else { return [] }
+        let f = ISO8601DateFormatter()
+        let range = store.predicateForEvents(withStart: Date().addingTimeInterval(-400 * 86400), end: Date().addingTimeInterval(400 * 86400), calendars: chosen)
+        return store.events(matching: range).map {
+            ["title": $0.title ?? "", "start": f.string(from: $0.startDate), "end": f.string(from: $0.endDate),
+             "location": $0.location ?? "", "zone": $0.timeZone?.identifier ?? ""]
+        }
+    }
+}
 struct News: Decodable, Identifiable {
     let id: Int; let kind: String; let course: String; let title: String; let path: String; let at: String
 }
@@ -58,7 +94,7 @@ struct Reply: Decodable {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case home, mine, others, enroll, files, news, settings
+    case home, agenda, mine, others, enroll, files, news, settings
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -68,6 +104,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .news: return "bell"
         case .files: return "doc.on.doc"
         case .enroll: return "person.badge.plus"
+        case .agenda: return "calendar"
         case .settings: return "gearshape"
         }
     }
@@ -166,6 +203,46 @@ enum Cross {
 final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread principal
     static let shared = Model()
     @Published var needsLanguages = false
+    @Published var agenda: Agenda? = nil
+    @Published var agendaBusy = false
+    @Published var agendaNote = ""
+    @Published var agendaCalendar = UserDefaults.standard.string(forKey: "agendaCalendar") ?? "" {
+        didSet { UserDefaults.standard.set(agendaCalendar, forKey: "agendaCalendar") }
+    }
+    var agendaOn: Bool { !agendaCalendar.isEmpty || agenda?.hasLink == true }
+    func loadAgenda(then: (() -> Void)? = nil) {
+        engine("agenda") { data, r in
+            if r.ok == true, let a = try? JSONDecoder().decode(Agenda.self, from: data) { self.agenda = a }
+            then?()
+        }
+    }
+    // o motor tenta o link; os eventos do Mac vao junto como reserva
+    func refreshAgenda(then: (() -> Void)? = nil) {
+        guard agendaOn, !agendaBusy else { then?(); return }
+        agendaBusy = true
+        engine("agenda-refresh", ["events": agendaCalendar.isEmpty ? [] : MacCalendar.events(agendaCalendar)]) { data, r in
+            struct Out: Decodable { let source: String; let count: Int; let linkError: String }
+            let out = try? JSONDecoder().decode(Out.self, from: data)
+            if r.ok != true { self.agendaNote = r.error ?? "?" }
+            else if let out, out.count == 0 {
+                self.agendaNote = out.linkError.isEmpty ? self.t("Nenhum evento encontrado. Ficou o que já havia.", "No events found. Kept what was there.") : out.linkError
+            } else if let out, !out.linkError.isEmpty {
+                self.agendaNote = self.t("\(out.linkError). Usando o Calendário do Mac.", "\(out.linkError). Using the Mac calendar.")
+            } else { self.agendaNote = "" }
+            self.loadAgenda { self.agendaBusy = false; self.reload(); then?() }
+        }
+    }
+    func startAgenda() { loadAgenda { self.refreshAgenda() } }
+    func useCalendar(_ name: String) { agendaCalendar = name; refreshAgenda() }
+    func setCalendarLink(_ url: String) {
+        engine("agenda-link", ["url": url]) { _, r in
+            guard r.ok == true else { self.agendaNote = r.error ?? "?"; return }
+            self.loadAgenda { self.refreshAgenda() }
+        }
+    }
+    func mapSubject(_ name: String, _ course: Int) {
+        engine("agenda-map", ["name": name, "course": course]) { _, _ in self.loadAgenda { self.reload() } }
+    }
     @Published var translating = false
     private var triedTitles: Set<String> = []
     // traduz aos poucos o que ainda nao tem traducao, sem travar a tela
@@ -302,7 +379,7 @@ final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread
 
     func startUpdates() {
         checkUpdate()
-        updater = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { _ in self.checkUpdate() }
+        updater = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { _ in self.checkUpdate(); self.refreshAgenda() }
     }
 
     var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
@@ -462,6 +539,11 @@ final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread
     }
 
     func sync(others: Bool = false, restore: Bool = false) {
+        // calendario primeiro: ele decide o que vai para "Finalizadas"
+        if agendaOn && !busy { refreshAgenda { self.syncNow(others: others, restore: restore) } }
+        else { syncNow(others: others, restore: restore) }
+    }
+    private func syncNow(others: Bool, restore: Bool) {
         job(t("Sincronizando", "Syncing"), "sync", ["others": others, "restore": restore]) { r in
             let errors = r.errors?.count ?? 0
             self.message = self.t("Pronto: \(r.downloaded ?? 0) arquivo(s) baixado(s).", "Done: \(r.downloaded ?? 0) file(s) downloaded.")
@@ -986,7 +1068,8 @@ struct CourseRow: View {
             Monogram(id: course.id, name: title).saturation(course.selected ? 1 : 0)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).fontWeight(.semibold).lineLimit(2)
-                Text(code.isEmpty ? detail : "\(code) · \(detail)").font(.caption).foregroundStyle(.secondary)
+                let schedule = other || !m.agendaOn ? "" : course.state == "finished" ? m.t("aulas encerradas", "classes over") : (course.state ?? "").isEmpty ? m.t("fora do calendário", "not in calendar") : ""
+                Text([code, detail, schedule].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                 if let teachers = course.teachers, !teachers.isEmpty { teacherLine(teachers) }
             }.opacity(course.selected ? 1 : 0.65)
             Spacer(minLength: 8)
@@ -1165,7 +1248,15 @@ struct CoursesView: View {
                                 if now { Text(m.t("atual", "current")).font(.caption2.weight(.bold)).foregroundStyle(copper).padding(.horizontal, 7).padding(.vertical, 1).background(copper.opacity(0.14), in: Capsule()) }
                                 Text("\(group.1.count)").font(.caption).foregroundStyle(.tertiary)
                             }.padding(.top, 10)
-                            ForEach(group.1) { CourseRow(m: m, course: $0, other: other) }
+                            let done = group.1.filter { !other && $0.state == "finished" }
+                            if !done.isEmpty && group.1.contains(where: { $0.state == "ongoing" }) {
+                                Text(m.t("Em andamento", "In progress")).font(.caption.weight(.semibold)).foregroundStyle(copper)
+                                ForEach(group.1.filter { $0.state != "finished" }) { CourseRow(m: m, course: $0, other: other) }
+                                Text(m.t("Finalizadas", "Finished")).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 6)
+                                ForEach(done) { CourseRow(m: m, course: $0, other: other) }
+                            } else {
+                                ForEach(group.1) { CourseRow(m: m, course: $0, other: other) }
+                            }
                         }
                     }.padding([.horizontal, .bottom], 24)
                 }
@@ -1330,6 +1421,158 @@ struct EnrollView: View {
         .onChange(of: m.status.loggedIn) { if !m.status.loggedIn { m.forgetCourses() } }
         .onAppear { if m.found == nil && m.status.loggedIn { m.loadCourses() }; m.recheckEnrol() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in m.recheckEnrol() }
+    }
+}
+
+// MARK: - Agenda
+
+final class LinkDraft: ObservableObject { @Published var text = "" }
+
+struct AgendaView: View {
+    @ObservedObject var m: Model
+    @StateObject private var link = LinkDraft()
+
+    func clock(_ date: Date, zone: TimeZone = .current, _ template: String = "Hm") -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: m.status.language == "en" ? "en_US" : "pt_BR")
+        f.timeZone = zone; f.setLocalizedDateFormatFromTemplate(template)
+        return f.string(from: date)
+    }
+    // a hora da escola aparece junto quando o Mac esta em outro fuso
+    func schoolTime(_ date: Date) -> String {
+        guard let zone = TimeZone(identifier: m.agenda?.zone ?? ""), zone.secondsFromGMT(for: date) != TimeZone.current.secondsFromGMT(for: date) else { return "" }
+        return m.t("\(clock(date, zone: zone)) na escola", "\(clock(date, zone: zone)) at school")
+    }
+    func countdown(_ date: Date) -> String {
+        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: Date()), to: Calendar.current.startOfDay(for: date)).day ?? 0
+        return days <= 0 ? m.t("hoje", "today") : days == 1 ? m.t("amanhã", "tomorrow") : m.t("em \(days) dias", "in \(days) days")
+    }
+    // a mesma prova vem em varios blocos no calendario: uma linha por materia e por dia
+    var exams: [AgendaEvent] {
+        var seen: Set<String> = []
+        return (m.agenda?.exams ?? []).filter { seen.insert($0.subject + clock($0.startDate, "yMd")).inserted }.prefix(6).map { $0 }
+    }
+    var days: [(Date, [AgendaEvent])] {
+        Dictionary(grouping: m.agenda?.events ?? []) { Calendar.current.startOfDay(for: $0.startDate) }.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+    }
+    var subtitle: String {
+        guard let a = m.agenda, a.count > 0 else { return m.t("Aulas, salas e provas do calendário da escola", "Classes, rooms and exams from the school calendar") }
+        let source = a.source == "link" ? m.t("pelo link", "from the link") : m.t("pelo Calendário do Mac", "from the Mac calendar")
+        return m.t("\(source) · atualizado \(relativeDate(a.at))", "\(source) · updated \(relativeDate(a.at))")
+    }
+    var sourceMenu: some View {
+        Menu {
+            Section(m.t("Calendário do Mac", "Mac calendar")) {
+                if MacCalendar.allowed {
+                    ForEach(MacCalendar.names, id: \.self) { n in
+                        Button { m.useCalendar(n) } label: { if n == m.agendaCalendar { Label(n, systemImage: "checkmark") } else { Text(n) } }
+                    }
+                } else {
+                    Button(m.t("Permitir acesso…", "Allow access…")) {
+                        MacCalendar.request { ok in
+                            m.agendaNote = ok ? m.t("Agora escolha o calendário em Fonte.", "Now pick the calendar under Source.")
+                                              : m.t("Sem acesso. Libere em Ajustes do Sistema → Privacidade e Segurança → Calendários.", "No access. Allow it in System Settings → Privacy & Security → Calendars.")
+                        }
+                    }
+                }
+            }
+            if m.agenda?.hasLink == true { Button(m.t("Esquecer o link", "Forget the link")) { m.setCalendarLink("") } }
+        } label: { Label(m.t("Fonte", "Source"), systemImage: "calendar.badge.clock") }.fixedSize()
+    }
+    var linkField: some View {
+        HStack(spacing: 8) {
+            SecureField(m.t("Cole o link do calendário (fica no Keychain)", "Paste the calendar link (kept in the Keychain)"), text: $link.text).textFieldStyle(.roundedBorder)
+            Button(m.t("Usar link", "Use link")) { m.setCalendarLink(link.text); link.text = "" }.disabled(link.text.isEmpty)
+        }.frame(maxWidth: 460)
+    }
+    func title(_ text: String) -> some View { Text(text.uppercased()).font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(.top, 10) }
+    func files(_ course: Int?) -> some View {
+        Group {
+            if let course { Button { m.showFiles(course: course) } label: { Image(systemName: "doc.on.doc.fill") }.buttonStyle(.borderless).help(m.t("Arquivos da disciplina", "Course files")).accessibilityLabel(m.t("Arquivos", "Files")) }
+        }
+    }
+    func examRow(_ e: AgendaEvent) -> some View {
+        HStack(spacing: 12) {
+            IconTile(symbol: "checklist", color: rose, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(e.subject).fontWeight(.semibold).lineLimit(2)
+                Text([e.session, clock(e.startDate, "EEEdMMMHm"), schoolTime(e.startDate), e.location].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            Text(countdown(e.startDate)).font(.caption.weight(.bold)).foregroundStyle(rose).padding(.horizontal, 8).padding(.vertical, 3).background(rose.opacity(0.13), in: Capsule())
+            files(e.course)
+        }.card(padding: 10)
+    }
+    func classRow(_ e: AgendaEvent) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(clock(e.startDate)).font(.callout.weight(.semibold).monospacedDigit())
+                Text(clock(e.endDate)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }.frame(width: 52, alignment: .trailing)
+            RoundedRectangle(cornerRadius: 2).fill(e.exam ? rose : copper).frame(width: 3, height: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(e.subject).fontWeight(.medium).lineLimit(1)
+                Text([e.session, e.location, schoolTime(e.startDate)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            files(e.course)
+        }.card(padding: 10)
+    }
+    func unknownRow(_ u: Agenda.Unknown) -> some View {
+        HStack(spacing: 10) {
+            IconTile(symbol: "questionmark", color: gold, size: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(u.name).fontWeight(.medium).lineLimit(2)
+                Text(m.t("\(u.count) aulas a partir de \(clock(agendaDate(u.start), "dMMM"))", "\(u.count) classes from \(clock(agendaDate(u.start), "dMMM"))")).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Button(m.t("Procurar na Matrícula", "Find in Enrol")) { m.byTeacher = false; m.enrollTeacher = nil; m.enrollQuery = u.name; m.page = .enroll }
+            Menu(m.t("É…", "It is…")) {
+                ForEach(m.agenda?.courses ?? []) { c in Button(splitName(c.name).0) { m.mapSubject(u.key, c.id) } }
+                Divider()
+                Button(m.t("Ignorar", "Ignore")) { m.mapSubject(u.key, 0) }
+            }.fixedSize()
+        }.card(padding: 10)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top) {
+                    PageHeader(title: m.t("Agenda", "Schedule"), subtitle: subtitle)
+                    Spacer(minLength: 8)
+                    if m.agendaBusy { ProgressView().controlSize(.small) }
+                    sourceMenu
+                    if m.agendaOn { Button { m.refreshAgenda() } label: { Image(systemName: "arrow.clockwise") }.disabled(m.agendaBusy).accessibilityLabel(m.t("Atualizar", "Refresh")) }
+                }
+                if !m.agendaNote.isEmpty { Text(m.agendaNote).font(.caption).foregroundStyle(.secondary) }
+            }.padding([.horizontal, .top], 24)
+            if (m.agenda?.count ?? 0) == 0 {
+                VStack(spacing: 10) {
+                    Art(name: "calm", size: 150)
+                    Text(m.t("Ligue o calendário da escola", "Connect the school calendar")).font(.title3.weight(.semibold))
+                    Text(m.t("Cole o link de inscrição ou, em Fonte, escolha o calendário que já está no seu Mac. Pode usar os dois: o do Mac fica de reserva.",
+                             "Paste the subscription link or, under Source, pick the calendar already on your Mac. You can use both: the Mac one is the backup."))
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
+                    linkField
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        if !exams.isEmpty { title(m.t("Próximas provas", "Upcoming exams")); ForEach(exams) { examRow($0) } }
+                        if let unknown = m.agenda?.unknown, !unknown.isEmpty {
+                            title(m.t("No calendário, mas não no seu Moodle", "In the calendar, not on your Moodle"))
+                            ForEach(unknown) { unknownRow($0) }
+                        }
+                        ForEach(days, id: \.0) { day in
+                            title(clock(day.0, "EEEEdMMMM") + " · " + countdown(day.0))
+                            ForEach(day.1) { classRow($0) }
+                        }
+                        if days.isEmpty { Text(m.t("Sem aulas nos próximos 14 dias.", "No classes in the next 14 days.")).foregroundStyle(.secondary).padding(.top, 12) }
+                        if m.agenda?.hasLink != true { linkField.padding(.top, 16) }
+                    }.padding([.horizontal, .bottom], 24)
+                }
+            }
+        }.onAppear { m.loadAgenda() }
     }
 }
 
@@ -1558,11 +1801,12 @@ struct MainView: View {
         case .others: return m.t("Outras disciplinas", "Other courses")
         case .news: return m.t("Novidades", "News")
         case .files: return m.t("Arquivos", "Files")
+        case .agenda: return m.t("Agenda", "Schedule")
         case .enroll: return m.t("Matrícula", "Enrol")
         case .settings: return m.t("Ajustes", "Settings")
         }
     }
-    func color(_ p: Page) -> Color { [Page.home: copper, .mine: indigo, .others: teal, .files: leaf, .enroll: teal, .news: rose, .settings: gold][p] ?? copper }
+    func color(_ p: Page) -> Color { [Page.home: copper, .mine: indigo, .others: teal, .files: leaf, .enroll: teal, .agenda: indigo, .news: rose, .settings: gold][p] ?? copper }
     var connection: (String, Color) {
         if m.busy { return (m.t("Trabalhando…", "Working…"), teal) }
         if m.offline { return (m.t("Sem conexão", "Offline"), gold) }
@@ -1613,6 +1857,7 @@ struct MainView: View {
                 case .others: CoursesView(m: m, other: true)
                 case .news: NewsView(m: m)
                 case .files: FilesView(m: m)
+                case .agenda: AgendaView(m: m)
                 case .enroll: EnrollView(m: m)
                 case .settings: SettingsView(m: m)
                 }
@@ -1737,6 +1982,12 @@ struct MenuView: View {
         return parts.count < 2 ? m.busyText : parts.dropLast().joined(separator: " · ") + "\n" + parts.last!
     }
     func show(_ page: Page) { m.page = page; openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }
+    func nextWhen(_ e: AgendaEvent) -> String {
+        if e.startDate <= Date() { return m.t("agora", "now") }
+        let f = DateFormatter(); f.locale = Locale(identifier: m.status.language == "en" ? "en_US" : "pt_BR")
+        f.doesRelativeDateFormatting = true; f.dateStyle = .medium; f.timeStyle = .short
+        return f.string(from: e.startDate)
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { _ in
@@ -1747,6 +1998,18 @@ struct MenuView: View {
                     if !m.status.errors.isEmpty && !m.busy {
                         Button { show(.home) } label: {
                             note("exclamationmark.triangle.fill", gold, m.status.errors.count == 1 ? m.t("1 aviso da última vez", "1 note from last time") : m.t("\(m.status.errors.count) avisos da última vez", "\(m.status.errors.count) notes from last time"))
+                        }.buttonStyle(.plain)
+                    }
+                    if let next = m.agenda?.events.first(where: { $0.endDate > Date() }) {
+                        Button { show(.agenda) } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: next.exam ? "checklist" : "clock.fill").foregroundStyle(next.exam ? rose : indigo)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(next.subject).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                                    Text([nextWhen(next), next.location].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }.padding(9).background(surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
                     if m.status.loggedIn { latest } else { steps }
@@ -1893,6 +2156,7 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         Model.shared.reload()
         Model.shared.schedule()
         Model.shared.startUpdates()
+        Model.shared.startAgenda()
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "moodlesync" { Model.shared.openedFromOutside(url) }
@@ -1928,6 +2192,7 @@ struct MoodleSyncApp: App {
                     Button(m.t("Novidades", "News")) { m.page = .news }.keyboardShortcut("3")
                     Button(m.t("Arquivos", "Files")) { m.page = .files }.keyboardShortcut("4")
                     Button(m.t("Matrícula", "Enrol")) { m.page = .enroll }.keyboardShortcut("5")
+                    Button(m.t("Agenda", "Schedule")) { m.page = .agenda }.keyboardShortcut("6")
                 }
             }
         MenuBarExtra(isInserted: $m.showMenuBar) { MenuView(m: m) } label: { Image(nsImage: m.menuImage) }

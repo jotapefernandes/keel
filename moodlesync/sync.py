@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from . import layout, numbering, prefetch, safehtml, tags, tree
+from . import agenda, layout, numbering, prefetch, safehtml, tags, tree
 from .i18n import set_language, tr
 from .api import origin
 from .models import (AuthError, Config, MoodleError, Move, ServiceUnavailable,
@@ -60,6 +60,24 @@ def sanitize(name: str, limit: int = NAME_BYTES) -> str:
 def plain_name(name: str) -> str:
     """Nome do arquivo sem o numero de ordem."""
     return _PREFIX.sub("", name, count=1)
+
+
+def _finished(cfg, enrolled: dict, meta: dict, overrides: dict, seen: dict) -> set:
+    """Disciplinas que o calendario da como encerradas, num semestre que ainda nao acabou."""
+    data = agenda.load(cfg.state_dir)
+    if not data["events"]:
+        return set()
+    try:
+        saved = {c["id"]: c for c in json.loads((cfg.state_dir / "courses.json").read_text("utf-8"))}
+    except (OSError, ValueError):
+        saved = {}
+    courses, groups = [], {}
+    for course_id, course in enrolled.items():
+        category = tree._name(meta.get(course_id, {}).get("categoryname")) or saved.get(course_id, {}).get("category")
+        courses.append({"id": course_id, "name": tree._name(course.get("fullname"))})
+        groups[course_id] = layout.semester_label(course, category, overrides, cfg.term_start,
+                                                  seen.get(course_id, 0))
+    return agenda.set_aside(groups, agenda.states(data, courses))
 
 
 def _fold(relpath: str) -> str:
@@ -636,6 +654,7 @@ def _run(cfg, client, store, dry_run, restore, moment, fixed_now, others, progre
         meta = {int(c["id"]): c for c in client.courses_by_field(wanted)}
     overrides = dict(cfg.semesters)
     seen = layout.first_seen(cfg.state_dir, list(enrolled), save=not dry_run)
+    aside = _finished(cfg, enrolled, meta, overrides, seen) if cfg.group else set()
     jobs: list = []
     planner = ThreadPoolExecutor(max_workers=8)
     contents = {i: planner.submit(client.contents, i) for i in wanted
@@ -669,8 +688,10 @@ def _run(cfg, client, store, dry_run, restore, moment, fixed_now, others, progre
             group = (layout.semester_label(course, category, overrides, cfg.term_start,
                                            seen.get(course_id, 0)) if mine
                      else category or tr("Sem categoria", "No category"))
-            folder = "/".join((layout.my_folder() if mine else layout.others_folder(),
-                               sanitize(group), sanitize(name, 120)))
+            parts = [layout.my_folder() if mine else layout.others_folder(), sanitize(group)]
+            if mine and course_id in aside:
+                parts.append(layout.finished_folder())
+            folder = "/".join(parts + [sanitize(name, 120)])
         job = _CourseSync(cfg, client, store, course, dry_run, restore, moment, folder, mine)
         job.ahead = contents.get(course_id)
         try:

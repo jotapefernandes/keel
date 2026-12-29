@@ -13,10 +13,11 @@ import secrets
 import shutil
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from . import api, auth, config, keychain, layout, notify, report, sync, tree, update
+from . import agenda, api, auth, config, keychain, layout, notify, report, sync, tree, update
 from .i18n import set_language, tr
 from .models import AuthError, Config, MoodleError, ServiceUnavailable, SyncLocked
 from .store import Store
@@ -88,6 +89,83 @@ def _teachers(info: dict) -> list:
     return list(dict.fromkeys(n for n in names if n))
 
 
+def _zone(cfg: Config, events: list) -> str:
+    """Fuso da escola: o dos eventos; sem ele, Paris para um Moodle .fr."""
+    named = [e["zone"] for e in events if "/" in e["zone"]]
+    if named:
+        return max(set(named), key=named.count)
+    return "Europe/Paris" if str(urlsplit(cfg.base_url).hostname).endswith(".fr") else ""
+
+
+def agenda_view(cfg: Config, _data) -> dict:
+    data = agenda.load(cfg.state_dir)
+    mine = _read(cfg, "courses.json")
+    names = {c["id"]: c["name"] for c in mine}
+    now = datetime.now(timezone.utc)
+    events, exams, unknown = [], [], {}
+    cache = {}
+    for event in sorted(data["events"], key=lambda e: datetime.fromisoformat(e["start"])):
+        end = datetime.fromisoformat(event["end"])
+        if end < now:
+            continue
+        name = agenda.subject(event["title"])
+        if name not in cache:
+            cache[name] = agenda.match(name, mine, data["links"])
+        row = {"title": _shown(event["title"]), "subject": _shown(name), "start": event["start"],
+               "end": event["end"], "location": _shown(event["location"]), "course": cache[name],
+               "exam": agenda.is_exam(event["title"])}
+        if datetime.fromisoformat(event["start"]) < now + timedelta(days=14):
+            events.append(row)
+        if row["exam"]:
+            exams.append(row)
+        if not cache[name] and name not in data["links"] and not agenda._EVENTS_ONLY.search(name):
+            entry = unknown.setdefault(name, {"name": _shown(name), "key": name, "count": 0, "start": event["start"]})
+            entry["count"] += 1
+    return {"events": events, "exams": exams, "unknown": [u for u in unknown.values() if u["count"] >= 2],
+            "courses": [{"id": i, "name": _shown(n)} for i, n in sorted(names.items(), key=lambda x: x[1].casefold())],
+            "source": data["source"], "at": data["at"], "count": len(data["events"]),
+            "hasLink": bool(agenda.get_link(cfg.base_url)), "zone": _zone(cfg, data["events"])}
+
+
+def agenda_refresh(cfg: Config, data: dict) -> dict:
+    """Link primeiro; se faltar ou falhar, os eventos que o app leu do Calendario do Mac."""
+    events, source, problem = [], "", ""
+    link = agenda.get_link(cfg.base_url)
+    if link:
+        try:
+            events, source = agenda.fetch(link), "link"
+        except agenda.CalendarError as error:
+            problem = str(error)
+    if not events and data.get("events"):
+        for raw in data["events"][:5000]:
+            try:
+                events.append(agenda.clean(raw))
+            except (KeyError, ValueError, TypeError):
+                continue
+        source = "mac"
+    if events:  # um calendario vazio ou com erro nunca apaga o que ja se sabe
+        saved = agenda.load(cfg.state_dir)
+        agenda.save(cfg.state_dir, dict(saved, events=events, source=source,
+                                        at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
+    return {"source": source, "count": len(events), "linkError": problem}
+
+
+def agenda_link(cfg: Config, data: dict) -> dict:
+    try:
+        agenda.set_link(cfg.base_url, str(data.get("url") or ""))
+    except (agenda.CalendarError, keychain.KeychainError) as error:
+        raise MoodleError("calendar", str(error))
+    return {}
+
+
+def agenda_map(cfg: Config, data: dict) -> dict:
+    """'Esta materia do calendario e aquela disciplina' (0 = ignorar)."""
+    saved = agenda.load(cfg.state_dir)
+    saved["links"][str(data["name"])] = int(data["course"])
+    agenda.save(cfg.state_dir, saved)
+    return {}
+
+
 def _teacher_names(row: dict):
     """None = lista gravada antes de guardarmos professores (o app busca de novo)."""
     return [_shown(n) for n in row["teachers"]] if "teachers" in row else None
@@ -126,6 +204,9 @@ def status(cfg: Config, _data) -> dict:
         courses.append(dict(
             id=c["id"], name=_shown(c["name"]), semester=label, custom=c["id"] in overrides,
             teachers=_teacher_names(c), selected=c["id"] in cfg.course_ids, **stored.get(c["id"], {"dir": "", "files": 0})))
+    state = agenda.states(agenda.load(cfg.state_dir), mine)
+    for row in courses:
+        row["state"] = state.get(row["id"], "")
     catalog = [dict(c, teachers=_teacher_names(c), selected=c["id"] in cfg.extra_ids, **stored.get(c["id"], {"dir": ""}))
                for c in _read(cfg, "catalog.json")]
     last = _read(cfg, "last.json") or {}
@@ -343,7 +424,8 @@ def _move_root(cfg: Config, new: Path) -> None:
 def _forget_site(cfg: Config) -> None:
     """Troca de Moodle: apaga o token antigo e guarda o banco de lado. Os arquivos baixados ficam."""
     keychain.delete_token(cfg.base_url)
-    for name in ("courses.json", "catalog.json", "browse.json", "seen.json", "last.json", "passport.json"):
+    agenda.set_link(cfg.base_url, "")
+    for name in ("courses.json", "catalog.json", "browse.json", "seen.json", "agenda.json", "last.json", "passport.json"):
         try:
             (cfg.state_dir / name).unlink()
         except FileNotFoundError:
@@ -450,6 +532,7 @@ COMMANDS = {
     "status": status, "files": files, "browse": browse, "enrol-status": enrol_status, "enrol-check": enrol_check, "courses": courses, "catalog": catalog, "sync": run_sync,
     "settings": settings, "login-url": login_url, "login-finish": login_finish,
     "logout": logout, "renumber": renumber, "update": run_update,
+    "agenda": agenda_view, "agenda-refresh": agenda_refresh, "agenda-link": agenda_link, "agenda-map": agenda_map,
 }
 
 
