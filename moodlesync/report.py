@@ -15,7 +15,7 @@ from .safehtml import LINKABLE
 
 MARKER = "<!-- moodle-sync:generated -->"
 INDEX_NAME = "_INDEX.html"
-NEWS_NAME = "_Novidades.md"
+NEWS_NAMES = ("_Novidades.md", "_News.md")  # portugues, ingles
 RECENT_DAYS = 7
 
 def _status(status):
@@ -246,18 +246,27 @@ def _render_news(cfg, course, events) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _write(path: Path, text: str) -> bool:
-    """Grava de forma atômica; nunca substitui um arquivo que não é nosso."""
+def _ours(path: Path) -> bool:
+    """Se o arquivo foi gerado pelo Keel (e nao e um atalho)."""
     if path.is_symlink():
         return False
-    if path.exists():
-        try:
-            with open(path, "rb") as handle:
-                head = handle.read(200).decode("utf-8", "replace")
-        except OSError:
-            return False
-        if MARKER not in head.split("\n")[:2]:
-            return False
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(200).decode("utf-8", "replace")
+    except OSError:
+        return False
+    return MARKER in head.split("\n")[:2]
+
+
+def _drop_generated(path: Path) -> None:
+    if path.is_file() and _ours(path):
+        path.unlink()
+
+
+def _write(path: Path, text: str) -> bool:
+    """Grava de forma atômica; nunca substitui um arquivo que não é nosso."""
+    if path.is_symlink() or (path.exists() and not _ours(path)):
+        return False
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".moodlesync-")
     try:
@@ -283,9 +292,11 @@ def write_all(cfg, store, *, now=None):
         if not course_dir.is_dir() and not any(i.kind in ("file", "link") and i.relpath for i in items):
             continue
         events = store.recent_events(course.id, limit=200)
+        news, other = tr(*NEWS_NAMES), tr(*reversed(NEWS_NAMES))
+        _drop_generated(course_dir / other)  # sobra de quando o app estava no outro idioma
         for name, text in (
             (INDEX_NAME, _render_course(cfg, course, items, events, now)),
-            (NEWS_NAME, _render_news(cfg, course, events)),
+            (news, _render_news(cfg, course, events)),
         ):
             if _write(course_dir / name, text):
                 written.append(course_dir / name)

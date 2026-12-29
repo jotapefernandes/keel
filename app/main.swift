@@ -94,7 +94,7 @@ struct Reply: Decodable {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case home, agenda, mine, others, enroll, files, news, settings
+    case home, agenda, mine, others, enroll, files, news, settings, help
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -106,13 +106,18 @@ enum Page: String, CaseIterable, Identifiable {
         case .enroll: return "person.badge.plus"
         case .agenda: return "calendar"
         case .settings: return "gearshape"
+        case .help: return "questionmark.circle"
         }
     }
 }
 
 // icones que vao dentro do app
+let imageCache = NSCache<NSString, NSImage>()
 func iconImage(_ name: String) -> NSImage? {
-    Bundle.main.url(forResource: name, withExtension: "png").flatMap { NSImage(contentsOf: $0) }
+    if let done = imageCache.object(forKey: name as NSString) { return done }
+    guard let image = Bundle.main.url(forResource: name, withExtension: "png").flatMap({ NSImage(contentsOf: $0) }) else { return nil }
+    imageCache.setObject(image, forKey: name as NSString)
+    return image
 }
 
 final class AuthAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
@@ -153,16 +158,22 @@ enum Cross {
         }
     }
 
+    // so na thread principal; montar a cada tecla travava listas longas
+    static var cached: [String: String] = [:]
     static func text(_ name: String) -> String {
+        if let done = cached[name] { return done }
         let title = splitName(name).0
         var all = saved[title] ?? []
         let base = ([title] + all).joined(separator: " | ").replacingOccurrences(of: "’", with: "'")
         for group in synonyms where group.contains(where: { $0.count > 4 && base.localizedStandardContains($0) }) { all += group }
-        return all.joined(separator: " | ")
+        let result = all.joined(separator: " | ")
+        cached[name] = result
+        return result
     }
 
     static func store(_ new: [String: [String]]) {
         saved.merge(new) { $1 }
+        cached = [:]
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? JSONEncoder().encode(saved).write(to: file, options: .atomic)
     }
@@ -221,9 +232,18 @@ final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread
     }
     // o motor tenta o link; os eventos do Mac vao junto como reserva
     func refreshAgenda(then: (() -> Void)? = nil) {
-        guard agendaOn, !agendaBusy else { then?(); return }
+        guard agendaOn else { then?(); return }
+        // ja lendo: repete ao terminar, para uma fonte escolhida agora nao ser ignorada
+        guard !agendaBusy else { agendaAgain.append(then); return }
         agendaBusy = true
-        engine("agenda-refresh", ["events": agendaCalendar.isEmpty ? [] : MacCalendar.events(agendaCalendar)]) { data, r in
+        let calendar = agendaCalendar
+        DispatchQueue.global(qos: .userInitiated).async {
+            let events = calendar.isEmpty ? [] : MacCalendar.events(calendar)
+            DispatchQueue.main.async { self.sendAgenda(events, then: then) }
+        }
+    }
+    private func sendAgenda(_ events: [[String: String]], then: (() -> Void)?) {
+        engine("agenda-refresh", ["events": events]) { data, r in
             struct Out: Decodable { let source: String; let count: Int; let linkError: String }
             let out = try? JSONDecoder().decode(Out.self, from: data)
             if r.ok != true { self.agendaNote = r.error ?? "?" }
@@ -232,9 +252,16 @@ final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread
             } else if let out, !out.linkError.isEmpty {
                 self.agendaNote = self.t("\(out.linkError). Usando o Calendário do Mac.", "\(out.linkError). Using the Mac calendar.")
             } else { self.agendaNote = "" }
-            self.loadAgenda { self.agendaBusy = false; self.reload(); then?() }
+            self.loadAgenda {
+                self.agendaBusy = false; self.reload(); then?()
+                if !self.agendaAgain.isEmpty {
+                    let waiting = self.agendaAgain; self.agendaAgain = []
+                    self.refreshAgenda { waiting.forEach { $0?() } }
+                }
+            }
         }
     }
+    private var agendaAgain: [(() -> Void)?] = []
     func startAgenda() { loadAgenda { self.refreshAgenda() } }
     func useCalendar(_ name: String) { agendaCalendar = name; refreshAgenda() }
     func setCalendarLink(_ url: String) {
@@ -309,7 +336,10 @@ final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread
     @Published var renumberCourse: Course? = nil
     @Published var renumberMoves: [[String: String]] = []
     @Published var loaded = false
-    @Published var language = UserDefaults.standard.string(forKey: "language") ?? "pt"
+    @Published var tourStep: Int? = nil
+    @Published var confirmLogout = false
+    @Published var confirmForgetLink = false
+    @Published var language = savedLanguage()
     @Published var interval = UserDefaults.standard.object(forKey: "interval") as? Int ?? 60
     // o MenuBarExtra regrava o valor a cada desenho: so avisa quando muda de fato (senao vira laco)
     var showMenuBar = UserDefaults.standard.object(forKey: "showMenuBar") as? Bool ?? true {
@@ -340,14 +370,17 @@ final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread
             task.currentDirectoryURL = Bundle.main.resourceURL!.appendingPathComponent("engine")
             var env = ProcessInfo.processInfo.environment
             env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["MOODLESYNC_LANG"] = savedLanguage()
             task.environment = env
             let out = Pipe(), inp = Pipe()
             task.standardOutput = out; task.standardInput = inp; task.standardError = FileHandle.nullDevice
             var last = Data(), buffer = Data()
             if progress != nil { DispatchQueue.main.async { self.running = task; self.cancellable = true } }
+            var launched = false
             do {
                 try task.run()
-                inp.fileHandleForWriting.write((try? JSONSerialization.data(withJSONObject: input)) ?? Data())
+                launched = true  // sem isto, perguntar como terminou um motor que nem abriu derrubava o app
+                try inp.fileHandleForWriting.write(contentsOf: (try? JSONSerialization.data(withJSONObject: input)) ?? Data())
                 try inp.fileHandleForWriting.close()
                 while true {
                     let chunk = out.fileHandleForReading.availableData
@@ -367,7 +400,7 @@ final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread
                 ?? Reply(ok: false, code: "internal", error: "Python: /usr/bin/python3")
             DispatchQueue.main.async {
                 if self.running === task { self.running = nil; self.cancellable = false }
-                done(last, task.terminationReason == .uncaughtSignal
+                done(last, launched && !task.isRunning && task.terminationReason == .uncaughtSignal
                      ? Reply(ok: false, code: "cancelled", error: self.t("Cancelado. O que já baixou fica.", "Cancelled. What was downloaded stays.")) : reply)
             }
         }
@@ -543,8 +576,9 @@ final class Model: ObservableObject, @unchecked Sendable {  // so muda na thread
 
     func sync(others: Bool = false, restore: Bool = false) {
         // calendario primeiro: ele decide o que vai para "Finalizadas"
-        if agendaOn && !busy { refreshAgenda { self.syncNow(others: others, restore: restore) } }
-        else { syncNow(others: others, restore: restore) }
+        guard agendaOn && !busy else { syncNow(others: others, restore: restore); return }
+        busy = true; busyText = t("Lendo o calendário", "Reading the calendar"); progress = nil
+        refreshAgenda { self.busy = false; self.syncNow(others: others, restore: restore) }
     }
     private func syncNow(others: Bool, restore: Bool) {
         job(t("Sincronizando", "Syncing"), "sync", ["others": others, "restore": restore]) { r in
@@ -746,7 +780,7 @@ let tileColors = [copper, teal, indigo, gold, rose, leaf]
 struct Art: View {
     let name: String; var size: CGFloat = 180
     var body: some View {
-        if let url = Bundle.main.url(forResource: name, withExtension: "png"), let image = NSImage(contentsOf: url) {
+        if let image = iconImage(name) {
             Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
                 .frame(width: size, height: size * 0.85).accessibilityHidden(true)
         }
@@ -801,14 +835,16 @@ struct PageHeader: View {
 
 struct SearchField: View {
     let prompt: String; @Binding var text: String
+    @FocusState private var focused: Bool
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(prompt, text: $text).textFieldStyle(.plain).onExitCommand { text = "" }
-            if !text.isEmpty { Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary) }
+            TextField(prompt, text: $text).textFieldStyle(.plain).onExitCommand { text = "" }.focused($focused)
+            if !text.isEmpty { Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(savedLanguage() == "en" ? "Clear search" : "Limpar busca") }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(surface, in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
+        .background(Button("") { focused = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true))
     }
 }
 
@@ -825,7 +861,13 @@ struct Empty: View {
 
 func bytesText(_ value: Int64) -> String { ByteCountFormatter.string(fromByteCount: value, countStyle: .file) }
 
-func appLocale() -> Locale { Locale(identifier: UserDefaults.standard.string(forKey: "language") == "en" ? "en_GB" : "pt_BR") }
+// O idioma escolhido no app; antes disso, o do Mac (portugues ou, para qualquer outro, ingles).
+func savedLanguage() -> String {
+    UserDefaults.standard.string(forKey: "language")
+        ?? ((Locale.preferredLanguages.first ?? "").hasPrefix("pt") ? "pt" : "en")
+}
+
+func appLocale() -> Locale { Locale(identifier: savedLanguage() == "en" ? "en_GB" : "pt_BR") }
 func parseDate(_ iso: String) -> Date? { ISO8601DateFormatter().date(from: iso) }
 
 func localDate(_ iso: String) -> String {
@@ -835,7 +877,7 @@ func localDate(_ iso: String) -> String {
 
 func relativeDate(_ iso: String) -> String {
     guard let d = parseDate(iso) else { return iso }
-    if abs(d.timeIntervalSinceNow) < 60 { return UserDefaults.standard.string(forKey: "language") == "en" ? "just now" : "agora há pouco" }
+    if abs(d.timeIntervalSinceNow) < 60 { return savedLanguage() == "en" ? "just now" : "agora há pouco" }
     let f = RelativeDateTimeFormatter(); f.locale = appLocale(); f.unitsStyle = .full
     return f.localizedString(for: d, relativeTo: Date())
 }
@@ -1218,6 +1260,7 @@ struct CoursesView: View {
                         Divider()
                         Button(other ? m.t("Procurar de novo", "Search again") : m.t("Atualizar lista", "Refresh list")) { other ? m.refreshCatalog() : m.refreshCourses() }.disabled(m.busy)
                     } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                    .accessibilityLabel(m.t("Mais opções", "More options")).help(m.t("Marcar, desmarcar e atualizar", "Check, uncheck and refresh"))
                     Button { m.sync(others: other) } label: { Label(m.t("Baixar marcadas", "Download checked"), systemImage: "arrow.down.circle.fill") }
                         .buttonStyle(.borderedProminent).controlSize(.large).disabled(m.busy || !m.status.loggedIn || !(other ? m.status.catalog : m.status.courses).contains { $0.selected })
                 }
@@ -1478,7 +1521,7 @@ struct AgendaView: View {
                     }
                 }
             }
-            if m.agenda?.hasLink == true { Button(m.t("Esquecer o link", "Forget the link")) { m.setCalendarLink("") } }
+            if m.agenda?.hasLink == true { Button(m.t("Esquecer o link…", "Forget the link…")) { m.confirmForgetLink = true } }
         } label: { Label(m.t("Fonte", "Source"), systemImage: "calendar.badge.clock") }.fixedSize()
     }
     var linkField: some View {
@@ -1576,6 +1619,10 @@ struct AgendaView: View {
                 }
             }
         }.onAppear { m.loadAgenda() }
+        .confirmationDialog(m.t("Esquecer o link do calendário?", "Forget the calendar link?"), isPresented: $m.confirmForgetLink) {
+            Button(m.t("Esquecer", "Forget"), role: .destructive) { m.setCalendarLink("") }
+            Button(m.t("Cancelar", "Cancel"), role: .cancel) {}
+        } message: { Text(m.t("Para ligar de novo você vai precisar colar o link outra vez.", "To reconnect you'll have to paste the link again.")) }
     }
 }
 
@@ -1637,7 +1684,7 @@ struct FilesView: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 12) {
                 PageHeader(title: m.t("Arquivos", "Files"),
-                           subtitle: filtered ? m.t("\(list.count) de \(all.count) arquivos", "\(list.count) of \(all.count) files") : m.t("\(all.count) arquivos no seu Mac", "\(all.count) files on your Mac"))
+                           subtitle: filtered ? m.t("\(list.count) de \(all.count) arquivos", "\(list.count) of \(all.count) files") : all.count == 1 ? m.t("1 arquivo no seu Mac", "1 file on your Mac") : m.t("\(all.count) arquivos no seu Mac", "\(all.count) files on your Mac"))
                 HStack(spacing: 8) {
                     SearchField(prompt: m.t("Buscar arquivos…", "Search files…"), text: $m.search).frame(maxWidth: 240)
                     Picker(m.t("Professor", "Teacher"), selection: $m.fileTeacher) {
@@ -1661,8 +1708,11 @@ struct FilesView: View {
             if m.files == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if list.isEmpty {
-                Empty(art: "calm", title: m.t("Nada por aqui", "Nothing here"),
-                      text: all.isEmpty ? m.t("Sincronize para baixar os arquivos.", "Sync to download the files.") : m.t("Nenhum arquivo com esses filtros.", "No file with these filters."))
+                VStack {
+                    Empty(art: "calm", title: m.t("Nada por aqui", "Nothing here"),
+                          text: all.isEmpty ? m.t("Sincronize para baixar os arquivos.", "Sync to download the files.") : m.t("Nenhum arquivo com esses filtros.", "No file with these filters."))
+                    if all.isEmpty { Button(m.t("Sincronizar agora", "Sync now")) { m.sync() }.disabled(m.busy || !m.status.loggedIn).padding(.bottom, 24) }
+                }
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 6) {
@@ -1781,7 +1831,11 @@ struct SettingsView: View {
                 }
                 Section(m.t("Conta e app", "Account and app")) {
                     LabeledContent {
-                        Button(m.t("Sair da conta", "Sign out"), role: .destructive) { m.logout() }.disabled(!m.status.loggedIn)
+                        Button(m.t("Sair da conta", "Sign out"), role: .destructive) { m.confirmLogout = true }.disabled(!m.status.loggedIn)
+                            .confirmationDialog(m.t("Sair da conta do Moodle?", "Sign out of Moodle?"), isPresented: $m.confirmLogout) {
+                                Button(m.t("Sair", "Sign out"), role: .destructive) { m.logout() }
+                                Button(m.t("Cancelar", "Cancel"), role: .cancel) {}
+                            } message: { Text(m.t("Os arquivos baixados ficam. Para voltar a sincronizar será preciso entrar de novo.", "Downloaded files stay. You'll need to sign in again to sync.")) }
                     } label: { SettingLabel(title: "Moodle", help: m.status.url, symbol: "person.fill", color: copper) }
                     Toggle(isOn: $m.autoUpdate) { SettingLabel(title: m.t("Atualizar o app sozinho", "Update the app automatically"), help: m.t("Para instalações feitas pelo GitHub.", "For installs made from GitHub."), symbol: "sparkles", color: leaf) }
                     LabeledContent {
@@ -1790,6 +1844,218 @@ struct SettingsView: View {
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden).padding(.horizontal, 8)
         }
+    }
+}
+
+// MARK: - Manual
+
+struct HelpStep: Identifiable {
+    let id: Int; let title: String; let done: Bool; let button: String; let act: () -> Void
+}
+
+struct HelpTopic: Identifiable {
+    let id: String; let symbol: String; let title: String; let lines: [String]; var page: Page? = nil
+}
+
+// Os textos do manual. Cada topico pode levar a tela de que fala.
+func helpTopics(_ t: (String, String) -> String) -> [HelpTopic] {
+    [
+        HelpTopic(id: "start", symbol: "sparkles", title: t("O que o Keel faz", "What Keel does"), lines: [
+            t("Copia os materiais do Moodle para pastas no seu Mac, numeradas na ordem de estudo e separadas por semestre.", "Copies your Moodle materials into folders on your Mac, numbered in study order and split by semester."),
+            t("Só lê o Moodle: não envia trabalhos, não faz matrícula e não muda nada no site.", "It only reads Moodle: it submits nothing, enrols you in nothing and changes nothing on the site."),
+            t("Fora da escola o Moodle pode exigir a VPN ligada.", "Off campus, Moodle may require the VPN."),
+        ], page: .home),
+        HelpTopic(id: "login", symbol: "person.badge.key", title: t("Entrar na sua conta", "Signing in"), lines: [
+            t("Na tela Início, abra o Moodle e entre normalmente no navegador.", "On Home, open Moodle and sign in as usual in your browser."),
+            t("Volte ao Keel, clique em Conectar o app e confirme no navegador.", "Come back to Keel, click Connect the app and confirm in the browser."),
+            t("O Keel não vê sua senha. A chave de acesso fica no Keychain do macOS. Para sair: Ajustes → Sair da conta.", "Keel never sees your password. The access key stays in the macOS Keychain. To leave: Settings → Sign out."),
+        ], page: .home),
+        HelpTopic(id: "mine", symbol: "graduationcap", title: t("Escolher o que baixar", "Choosing what to download"), lines: [
+            t("Em Minhas disciplinas, ligue a chave das disciplinas que quer no Mac. Desligar não apaga arquivos.", "In My courses, switch on the courses you want on your Mac. Switching off deletes nothing."),
+            t("Os botões ao lado mostram os arquivos, abrem a pasta ou abrem a disciplina no Moodle.", "The buttons next to each course show its files, open the folder or open it on Moodle."),
+            t("Clique no nome de um professor para ver só as disciplinas dele.", "Click a teacher's name to see only their courses."),
+            t("No botão ⋯ você troca o semestre ou renumera os arquivos (mostra antes o que vai mudar).", "The ⋯ button changes the semester or renumbers files (it previews the changes first)."),
+        ], page: .mine),
+        HelpTopic(id: "others", symbol: "globe.europe.africa", title: t("Outras disciplinas (sem matrícula)", "Other courses (not enrolled)"), lines: [
+            t("Ligue em Ajustes para ver uma página só com disciplinas abertas a visitantes, sem senha.", "Turn it on in Settings to see a page of courses open to guests, with no password."),
+            t("Marque as que quiser e clique em Baixar marcadas. Elas não entram na sincronização automática.", "Check the ones you want and click Download checked. They are not part of auto sync."),
+            t("Muitos pedidos saem da sua conta: confira as regras de TI da escola.", "Many requests come from your account: check your school's IT rules."),
+        ], page: .settings),
+        HelpTopic(id: "terms", symbol: "calendar.badge.clock", title: t("Semestres e disciplinas finalizadas", "Semesters and finished courses"), lines: [
+            t("Em Minhas disciplinas, use Organizar por meus semestres e diga quando começou o seu 1º semestre. Cada um dura 6 meses.", "In My courses, use Organize by my semesters and pick when your 1st semester started. Each lasts 6 months."),
+            t("Com o calendário ligado, o que já teve a última aula vai para a subpasta Finalizadas enquanto o semestre ainda tem aulas em outras. No fim do semestre, tudo volta a ficar junto.", "With the calendar connected, courses past their last class move to a Finished subfolder while others in that semester still have classes. When the semester ends, everything sits together again."),
+            t("As pastas se movem na sincronização seguinte.", "Folders move on the next sync."),
+        ], page: .mine),
+        HelpTopic(id: "sync", symbol: "arrow.clockwise", title: t("Sincronizar", "Syncing"), lines: [
+            t("Sincronizar agora (⌘R) busca o que há de novo. Dá para cancelar no aviso de baixo.", "Sync now (⌘R) fetches what's new. You can cancel from the notice at the bottom."),
+            t("Em Ajustes você define se ele sincroniza sozinho e de quanto em quanto tempo. Só funciona com o app aberto.", "In Settings you choose whether and how often it syncs on its own. Only while the app is open."),
+            t("Arquivo que você apaga não volta sozinho. Para trazer de volta: Ajustes → Restaurar.", "A file you delete does not come back by itself. To get it back: Settings → Restore."),
+        ], page: .home),
+        HelpTopic(id: "folders", symbol: "folder", title: t("Pastas e arquivos no Mac", "Folders and files on your Mac"), lines: [
+            t("Tudo fica na pasta escolhida em Ajustes, em Minhas disciplinas / semestre / disciplina.", "Everything lives in the folder chosen in Settings, under My courses / semester / course."),
+            t("Nada é sobrescrito: quando o professor troca um arquivo, o antigo fica e chega um novo marcado VERSÃO NOVA, com etiqueta vermelha no Finder.", "Nothing is overwritten: when a teacher replaces a file, the old one stays and a new one arrives marked NEW VERSION, with a red Finder tag."),
+            t("Por segurança, imagens .svg e páginas .xhtml chegam com .txt no fim (poderiam rodar código), e páginas baixadas só exibem vídeos do YouTube, Vimeo e Dailymotion.", "For safety, .svg images and .xhtml pages arrive with .txt added (they could run code), and downloaded pages only show videos from YouTube, Vimeo and Dailymotion."),
+            t("Linha do tempo (na tela Início) abre um índice com tudo na ordem de estudo. Cada disciplina tem também um resumo de novidades.", "Timeline (on Home) opens an index with everything in study order. Each course also has a news summary."),
+        ], page: .settings),
+        HelpTopic(id: "files", symbol: "doc.on.doc", title: t("Achar um arquivo", "Finding a file"), lines: [
+            t("Em Arquivos (⌘4), busque pelo nome ou filtre por professor que enviou e por disciplina.", "In Files (⌘4), search by name or filter by the teacher who uploaded it and by course."),
+            t("Clique com o botão direito num arquivo para mostrá-lo no Finder.", "Right-click a file to show it in Finder."),
+            t("Se o filtro por professor estiver vazio, sincronize uma vez. Nem todo Moodle informa quem enviou.", "If the teacher filter is empty, sync once. Not every Moodle says who uploaded a file."),
+        ], page: .files),
+        HelpTopic(id: "enrol", symbol: "person.badge.plus", title: t("Procurar disciplinas para se matricular", "Finding courses to enrol in"), lines: [
+            t("Em Matrícula (⌘5) a lista de todas as disciplinas já vem pronta. Veja por disciplina ou por professor.", "In Enrol (⌘5) the list of all courses comes ready. Browse by course or by teacher."),
+            t("Cada uma diz se você pode se matricular sozinho, se pede chave, se aceita visitante ou se precisa falar com alguém.", "Each says whether you can self-enrol, need a key, can visit as guest or must ask someone."),
+            t("Matricular abre a página no navegador: é você quem confirma, o Keel não se matricula por você.", "Enrol opens the page in your browser: you confirm it; Keel never enrols for you."),
+            t("A busca entende português, inglês e francês, se o macOS tiver os três idiomas de tradução baixados.", "Search understands Portuguese, English and French if macOS has the three translation languages downloaded."),
+        ], page: .enroll),
+        HelpTopic(id: "agenda", symbol: "calendar", title: t("Agenda: aulas, salas e provas", "Schedule: classes, rooms and exams"), lines: [
+            t("Em Agenda (⌘6), cole o link de inscrição do calendário da escola ou, em Fonte, escolha um calendário que já está no Mac.", "In Schedule (⌘6), paste your school's calendar subscription link or, under Source, pick a calendar already on your Mac."),
+            t("O link é pessoal e funciona como uma senha: não mande para ninguém. Ele fica no Keychain.", "The link is personal and works like a password: don't share it. It stays in the Keychain."),
+            t("Aparecem as próximas provas, as aulas dos próximos 14 dias e o que está no calendário mas não no seu Moodle. Em É… você liga um nome do calendário à disciplina certa.", "You get upcoming exams, the next 14 days of classes and what is on the calendar but not on your Moodle. Use It's… to link a calendar name to the right course."),
+        ], page: .agenda),
+        HelpTopic(id: "news", symbol: "bell", title: t("Novidades e avisos", "News and alerts"), lines: [
+            t("Novidades lista o que chegou, mudou ou saiu do Moodle, e os avisos dos professores.", "News lists what arrived, changed or left Moodle, plus teachers' announcements."),
+            t("Anexos de avisos do fórum não são baixados: você é avisado e abre no Moodle.", "Forum announcement attachments are not downloaded: you're notified and open them on Moodle."),
+            t("Sem notificações? Libere o Keel em Ajustes do Sistema → Notificações.", "No notifications? Allow Keel in System Settings → Notifications."),
+        ], page: .news),
+        HelpTopic(id: "menubar", symbol: "menubar.rectangle", title: t("Barra de menus e atalhos", "Menu bar and shortcuts"), lines: [
+            t("O ícone na barra de menus mostra a situação, sincroniza, abre a pasta e mostra a próxima aula. Desligue em Ajustes se não quiser.", "The menu bar icon shows status, syncs, opens the folder and shows your next class. Turn it off in Settings if you like."),
+            t("⌘1 Início · ⌘2 Disciplinas · ⌘3 Novidades · ⌘4 Arquivos · ⌘5 Matrícula · ⌘6 Agenda · ⌘R Sincronizar · ⌘O Pasta · ⌘F Buscar · ⌘, Ajustes · ⌘? Manual", "⌘1 Home · ⌘2 Courses · ⌘3 News · ⌘4 Files · ⌘5 Enrol · ⌘6 Schedule · ⌘R Sync · ⌘O Folder · ⌘F Search · ⌘, Settings · ⌘? Guide"),
+        ]),
+        HelpTopic(id: "trouble", symbol: "wrench.and.screwdriver", title: t("Quando algo não funciona", "When something doesn't work"), lines: [
+            t("\"Sem conexão\": ligue a VPN e tente de novo.", "\"Offline\": turn on the VPN and try again."),
+            t("\"Faça login de novo\": a chave venceu. Conecte o app outra vez.", "\"Sign in again\": the key expired. Connect the app again."),
+            t("Avisos na tela Início: clique em Copiar para guardar o texto do erro.", "Notes on Home: click Copy to keep the error text."),
+            t("Agenda vazia: clique em Atualizar e confira em Ajustes do Sistema → Privacidade → Calendários se o Keel tem acesso total.", "Empty schedule: click Refresh and check in System Settings → Privacy → Calendars that Keel has full access."),
+            t("Para atualizar o app: Ajustes → Procurar atualização.", "To update the app: Settings → Check for update."),
+        ], page: .settings),
+    ]
+}
+
+// O tour passa pelas telas, com um cartao no rodape explicando cada uma.
+func tourStops(_ t: (String, String) -> String) -> [(Page, String)] {
+    [
+        (.home, t("Início: a situação atual, o botão Sincronizar agora e o que chegou por último.", "Home: current status, the Sync now button and the latest arrivals.")),
+        (.mine, t("Minhas disciplinas: ligue a chave das que quer no Mac. Aqui também se organizam os semestres.", "My courses: switch on the ones you want on your Mac. Semesters are organized here too.")),
+        (.files, t("Arquivos: busque e filtre por professor ou disciplina tudo o que já foi baixado.", "Files: search and filter by teacher or course everything downloaded.")),
+        (.enroll, t("Matrícula: todas as disciplinas do seu Moodle, com a informação se dá para entrar sozinho.", "Enrol: every course on your Moodle, showing whether you can join on your own.")),
+        (.agenda, t("Agenda: aulas, salas e provas, a partir do calendário da escola.", "Schedule: classes, rooms and exams from your school calendar.")),
+        (.news, t("Novidades: tudo o que mudou, do mais recente para o mais antigo.", "News: everything that changed, newest first.")),
+        (.settings, t("Ajustes: idioma, pasta, sincronização automática e atualização do app. O manual fica sempre na barra lateral.", "Settings: language, folder, auto sync and app updates. The guide is always in the sidebar.")),
+    ]
+}
+
+final class HelpState: ObservableObject { @Published var query = ""; @Published var open: Set<String> = [] }
+
+struct HelpView: View {
+    @ObservedObject var m: Model
+    @StateObject private var state = HelpState()
+    var steps: [HelpStep] {
+        let connected = m.status.loggedIn
+        return [
+            HelpStep(id: 1, title: m.t("Conectar sua conta do Moodle", "Connect your Moodle account"), done: connected, button: m.t("Ir ao Início", "Go to Home")) { m.page = .home },
+            HelpStep(id: 2, title: m.t("Marcar as disciplinas que quer baixar", "Check the courses to download"), done: m.status.courses.contains { $0.selected }, button: m.t("Escolher", "Choose")) { m.page = .mine },
+            HelpStep(id: 3, title: m.t("Fazer a primeira sincronização", "Run the first sync"), done: !m.status.lastSync.isEmpty, button: m.t("Sincronizar", "Sync")) { m.sync() },
+            HelpStep(id: 4, title: m.t("Dizer quando começou seu 1º semestre", "Set when your 1st semester started"), done: !(m.status.termStart ?? "").isEmpty, button: m.t("Definir", "Set")) { m.page = .mine },
+            HelpStep(id: 5, title: m.t("Ligar o calendário da escola", "Connect the school calendar"), done: (m.agenda?.count ?? 0) > 0, button: m.t("Abrir Agenda", "Open Schedule")) { m.page = .agenda },
+        ]
+    }
+    var topics: [HelpTopic] {
+        let all = helpTopics(m.t)
+        let wanted = state.query.trimmingCharacters(in: .whitespaces)
+        if wanted.isEmpty { return all }
+        return all.filter { topic in ([topic.title] + topic.lines).contains { $0.range(of: wanted, options: [.caseInsensitive, .diacriticInsensitive]) != nil } }
+    }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top) {
+                    PageHeader(title: m.t("Manual", "Guide"), subtitle: m.t("Como usar o Keel, em poucas palavras.", "How to use Keel, in a few words."))
+                    Spacer()
+                    Button { m.startTour() } label: { Label(m.t("Fazer o tour", "Take the tour"), systemImage: "play.fill") }.buttonStyle(.borderedProminent)
+                }
+                SearchField(prompt: m.t("Procurar no manual…", "Search the guide…"), text: $state.query)
+                if state.query.isEmpty { checklist }
+                if topics.isEmpty { Text(m.t("Nada encontrado no manual.", "Nothing found in the guide.")).foregroundStyle(.secondary) }
+                ForEach(topics) { row($0) }
+            }.padding(24)
+        }
+    }
+    var checklist: some View {
+        let list = steps
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(m.t("Primeiros passos", "First steps")).font(.headline)
+                Spacer()
+                Text("\(list.filter { $0.done }.count)/\(list.count)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            ForEach(list) { step in
+                HStack(spacing: 10) {
+                    Image(systemName: step.done ? "checkmark.circle.fill" : "circle").foregroundStyle(step.done ? leaf : .secondary)
+                        .accessibilityLabel(step.done ? m.t("Feito", "Done") : m.t("Pendente", "To do"))
+                    Text(step.title).foregroundStyle(step.done ? .secondary : .primary)
+                    Spacer(minLength: 8)
+                    if !step.done { Button(step.button, action: step.act).disabled(m.busy || (step.id > 1 && !m.status.loggedIn)) }
+                }
+            }
+        }.card()
+    }
+    func row(_ topic: HelpTopic) -> some View {
+        let open = !state.query.isEmpty || state.open.contains(topic.id)
+        return VStack(alignment: .leading, spacing: 10) {
+            Button { if state.open.contains(topic.id) { state.open.remove(topic.id) } else { state.open.insert(topic.id) } } label: {
+                HStack(spacing: 10) {
+                    IconTile(symbol: topic.symbol, color: copper, size: 30)
+                    Text(topic.title).font(.headline)
+                    Spacer()
+                    Image(systemName: open ? "chevron.down" : "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityHint(open ? m.t("Fechar", "Collapse") : m.t("Abrir", "Expand"))
+            if open {
+                ForEach(Array(topic.lines.enumerated()), id: \.offset) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•").foregroundStyle(copper).accessibilityHidden(true)
+                        Text(line.element).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if let page = topic.page {
+                    Button { m.page = page } label: { Label(m.t("Me leve lá", "Take me there"), systemImage: "arrow.right.circle") }
+                }
+            }
+        }.card(padding: 14)
+    }
+}
+
+struct TourCard: View {
+    @ObservedObject var m: Model
+    var body: some View {
+        let stops = tourStops(m.t)
+        let index = min(m.tourStep ?? 0, stops.count - 1)
+        HStack(spacing: 12) {
+            Image(systemName: "questionmark.circle.fill").font(.title2).foregroundStyle(copper).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stops[index].1).lineLimit(3)
+                Text("\(index + 1) / \(stops.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button(m.t("Sair", "Exit")) { m.tourStep = nil }.keyboardShortcut(.cancelAction)
+            if index > 0 { Button(m.t("Voltar", "Back")) { m.tour(to: index - 1) } }
+            Button(index == stops.count - 1 ? m.t("Concluir", "Finish") : m.t("Próximo", "Next")) { m.tour(to: index + 1) }.buttonStyle(.borderedProminent)
+        }
+        .padding(14)
+        .frame(height: 92)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(copper.opacity(0.5)))
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .padding(.horizontal, 24).padding(.bottom, 14)
+    }
+}
+
+extension Model {
+    func startTour() { tour(to: 0) }
+    func tour(to index: Int) {
+        let stops = tourStops(t)
+        guard stops.indices.contains(index) else { tourStep = nil; page = .help; return }
+        tourStep = index; page = stops[index].0
     }
 }
 
@@ -1807,9 +2073,10 @@ struct MainView: View {
         case .agenda: return m.t("Agenda", "Schedule")
         case .enroll: return m.t("Matrícula", "Enrol")
         case .settings: return m.t("Ajustes", "Settings")
+        case .help: return m.t("Manual", "Guide")
         }
     }
-    func color(_ p: Page) -> Color { [Page.home: copper, .mine: indigo, .others: teal, .files: leaf, .enroll: teal, .agenda: indigo, .news: rose, .settings: gold][p] ?? copper }
+    func color(_ p: Page) -> Color { [Page.home: copper, .mine: indigo, .others: teal, .files: leaf, .enroll: teal, .agenda: indigo, .news: rose, .settings: gold, .help: leaf][p] ?? copper }
     var connection: (String, Color) {
         if m.busy { return (m.t("Trabalhando…", "Working…"), teal) }
         if m.offline { return (m.t("Sem conexão", "Offline"), gold) }
@@ -1863,10 +2130,16 @@ struct MainView: View {
                 case .agenda: AgendaView(m: m)
                 case .enroll: EnrollView(m: m)
                 case .settings: SettingsView(m: m)
+                case .help: HelpView(m: m)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .safeAreaInset(edge: .bottom) { if m.busy || !m.message.isEmpty { toast } }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    if m.tourStep != nil { TourCard(m: m) }
+                    if m.busy || !m.message.isEmpty { toast }
+                }
+            }
             .background(canvas)
         }
         .frame(minWidth: 860, minHeight: 580)
@@ -2185,6 +2458,10 @@ struct MoodleSyncApp: App {
             .commands {
                 CommandGroup(replacing: .appSettings) {
                     Button(m.t("Ajustes…", "Settings…")) { m.page = .settings }.keyboardShortcut(",")
+                }
+                CommandGroup(replacing: .help) {
+                    Button(m.t("Manual do Keel", "Keel Guide")) { m.page = .help }.keyboardShortcut("?")
+                    Button(m.t("Fazer o tour", "Take the tour")) { m.startTour() }
                 }
                 CommandMenu(m.t("Disciplinas", "Courses")) {
                     Button(m.t("Sincronizar agora", "Sync now")) { m.sync() }.keyboardShortcut("r").disabled(m.busy || !m.status.loggedIn)

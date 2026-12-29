@@ -1,7 +1,8 @@
 """Paginas .html baixadas abrem do disco no navegador: tira delas o poder de agir.
 
 Scripts, formularios e redirecionamento automatico ficam bloqueados.
-Videos e exercicios embutidos (iframe de outro site) continuam.
+Quadro embutido (iframe) so de site de video conhecido: um quadro de tela cheia de outro site
+seria uma tela de login falsa, que nenhuma regra desta pagina limita.
 """
 from __future__ import annotations
 
@@ -17,8 +18,18 @@ LINKABLE = frozenset(SUFFIXES + (
     ".webp", ".tif", ".tiff", ".bmp", ".mp3", ".m4a", ".wav", ".mp4", ".mov", ".m4v", ".srt", ".vtt",
     ".epub", ".ipynb", ".py", ".java", ".c", ".h", ".cpp", ".m", ".r", ".sql", ".tex", ".log", ".json",
     ".zip", ".gz", ".tar", ".7z", ".rar", ".webloc"))
+# tipos que o navegador executa no duplo clique e que nao da para proteger por dentro:
+# ganham .txt no fim, e passam a abrir como texto
+ACTIVE = (".svg", ".svgz", ".xhtml", ".xht", ".xhtm", ".mht", ".mhtml", ".webarchive")
+
+
+def inert(name: str) -> str:
+    return name + ".txt" if name.lower().endswith(ACTIVE) else name
+
+
 POLICY = (b'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
-          b'frame-src https: http:; img-src https: data: file:; media-src https: data: file:; '
+          b'frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com '
+          b'https://www.dailymotion.com; img-src https: data: file:; media-src https: data: file:; '
           b'style-src \'unsafe-inline\' https: file:; font-src https: data:; '
           b'form-action \'none\'; base-uri \'none\'" />\n')
 # so os espacos do HTML: com outro caractere antes, o navegador abriria o corpo e ignoraria a regra

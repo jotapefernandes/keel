@@ -54,7 +54,7 @@ def sanitize(name: str, limit: int = NAME_BYTES) -> str:
     if len(name.encode("utf-8")) > limit:
         stem, ext = split_ext(name)
         name = _cut(stem, limit - len(ext.encode("utf-8"))).rstrip(". ") + ext
-    return name or "sem nome"
+    return name or tr('sem nome', 'untitled')
 
 
 def plain_name(name: str) -> str:
@@ -128,7 +128,7 @@ def publish(temp: Path, root: Path, relpath: str, sha: str, taken: set) -> str:
             if target.is_file() and _sha_file(target) == sha:
                 os.unlink(str(temp))
                 return candidate
-    raise OSError("nao foi possivel escolher um nome livre para %s" % relpath)
+    raise OSError(tr('nao foi possivel escolher um nome livre para %s', 'could not pick a free name for %s') % relpath)
 
 
 def webloc(url: str) -> bytes | None:
@@ -146,7 +146,7 @@ def _lock(state_dir: Path):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SyncLocked("outra sincronizacao esta em andamento") from None
+            raise SyncLocked(tr('outra sincronizacao esta em andamento', 'another sync is running')) from None
         yield
     finally:
         os.close(fd)
@@ -214,8 +214,7 @@ class _CourseSync:
                             for r in self.store.records(self.course_id).values())
             if had_files and not self.restore and not (self.cfg.root / dirname).is_dir():
                 self.errors.append(
-                    "%s: a pasta %s nao existe. Se voce a moveu, rode `init --url ... --root` apontando "
-                    "para onde ela esta; para baixar tudo de novo, use `sync --restore`."
+                    tr('%s: a pasta %s nao existe. Se voce a moveu, ponha de volta; para baixar tudo de novo, use Ajustes → Restaurar.', '%s: the folder %s does not exist. If you moved it, put it back; to download everything again, use Settings → Restore.')
                     % (self.name, self.cfg.root / dirname))
                 return
             if not self.dry_run:
@@ -273,7 +272,7 @@ class _CourseSync:
         except (AuthError, ServiceUnavailable):
             raise
         except MoodleError as exc:
-            self.errors.append("%s: anexos de tarefas: %s" % (self.name, exc))
+            self.errors.append(tr('%s: anexos de tarefas: %s', '%s: assignment attachments: %s') % (self.name, exc))
             return {int(m["id"]) for m in modules}
         for module in modules:
             files = found.get(int(module["id"]))
@@ -419,7 +418,7 @@ class _CourseSync:
         self.store.put(record)
 
     def disk_name(self, node, name: str) -> str:
-        return (node.disk if self.cfg.naming == "title" else None) or name
+        return safehtml.inert((node.disk if self.cfg.naming == "title" else None) or name)
 
     def stale(self, checked: str | None) -> bool:
         if not checked:
@@ -554,7 +553,7 @@ class _CourseSync:
 
 # ---------------------------------------------------------------- pastas vazias
 
-_GENERATED = {".DS_Store", "_INDEX.html", "_Novidades.md"}
+_GENERATED = {".DS_Store", "_INDEX.html", "_Novidades.md", "_News.md"}
 
 
 def prune_empty(cfg: Config, store: Store) -> None:
@@ -644,7 +643,7 @@ def _run(cfg, client, store, dry_run, restore, moment, fixed_now, others, progre
         site = str(info.get("siteurl") or "").rstrip("/")
         if site and (origin(site), urlsplit(site).path) != (
                 origin(cfg.base_url), urlsplit(cfg.base_url).path):
-            raise MoodleError("wwwroot", "o Moodle usa o endereco %s; rode `init --url %s`" % (site, site))
+            raise MoodleError("wwwroot", tr("o Moodle usa outro endereço: %s", "Moodle uses a different address: %s") % site)
         enrolled = {int(c["id"]): c for c in client.courses(info["userid"])}
     wanted = list(cfg.course_ids)
     if others:
@@ -930,7 +929,7 @@ def _renumber(cfg: Config, course_id: int, store: Store, apply: bool) -> list[Mo
                 _link_exclusive(root / current[i], root / candidate)
             break
         else:
-            raise OSError("nao foi possivel mover para %s" % wanted)
+            raise OSError(tr('nao foi possivel mover para %s', 'could not move to %s') % wanted)
         relocate(current[i], candidate)
         final[i] = (new, candidate)
 

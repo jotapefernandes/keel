@@ -16,8 +16,10 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from . import keychain
+from .i18n import tr
 
 MAX_ICS = 10 * 1024 * 1024
+MAX_EVENTS = 5000
 GRACE = timedelta(days=1)
 _EXAM = re.compile(r"\b(examen|exam|soutenances?|partiel|rattrapage|[ée]valuation|test)\b", re.I)
 _EVENTS_ONLY = re.compile(r"activit[ée]s|[ée]v[èe]nements?|pr[ée]sentation", re.I)
@@ -41,7 +43,7 @@ def set_link(base_url: str, url: str) -> None:
         return
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname:
-        raise CalendarError("o link do calendário precisa começar com https://")
+        raise CalendarError(tr('o link do calendário precisa começar com https://', 'the calendar link must start with https://'))
     keychain.set_token(_account(base_url), base64.urlsafe_b64encode(url.encode()).decode())
 
 
@@ -62,9 +64,9 @@ def fetch(url: str) -> list:
             body = reply.read(MAX_ICS + 1)
     except Exception as error:  # a mensagem original pode conter o link
         code = getattr(error, "code", None)
-        raise CalendarError("o link do calendário não respondeu" + (" (HTTP %d)" % code if code else "")) from None
+        raise CalendarError(tr('o link do calendário não respondeu', 'the calendar link did not respond') + (" (HTTP %d)" % code if code else "")) from None
     if len(body) > MAX_ICS:
-        raise CalendarError("calendário grande demais")
+        raise CalendarError(tr('calendário grande demais', 'calendar too large'))
     return parse_ics(body.decode("utf-8", "replace"))
 
 
@@ -87,8 +89,10 @@ def _text(value: str) -> str:
 
 def parse_ics(text: str) -> list:
     if "BEGIN:VCALENDAR" not in text:
-        raise CalendarError("o link não devolveu um calendário")
+        raise CalendarError(tr('o link não devolveu um calendário', 'the link did not return a calendar'))
     events, event = [], None
+    if text.count("BEGIN:VEVENT") > MAX_EVENTS:
+        raise CalendarError(tr("calendário grande demais", "calendar too large"))
     for line in re.sub(r"\r?\n[ \t]", "", text).splitlines():
         if line == "BEGIN:VEVENT":
             event = {}
@@ -100,13 +104,13 @@ def parse_ics(text: str) -> list:
                                      "end": end.isoformat(), "location": _text(event.get("LOCATION", ("",))[0]),
                                      "zone": event["DTSTART"][1].get("TZID", "").strip('"')}))
             except Exception:
-                raise CalendarError("o calendário tem um formato que o Keel não entende") from None
+                raise CalendarError(tr('o calendário tem um formato que o Keel não entende', 'the calendar uses a format Keel does not understand')) from None
             event = None
         elif event is not None and ":" in line:
             head, value = line.split(":", 1)
             name, *rest = head.split(";")
             if name == "RRULE":  # sem expandir repeticoes, uma materia pareceria ja ter acabado
-                raise CalendarError("o calendário usa eventos repetidos, que o Keel ainda não lê pelo link")
+                raise CalendarError(tr('o calendário usa eventos repetidos, que o Keel ainda não lê pelo link', 'the calendar uses recurring events, which Keel cannot read from the link yet'))
             event[name] = (value, dict(p.split("=", 1) for p in rest if "=" in p))
     return events
 
@@ -115,7 +119,7 @@ def clean(event: dict) -> dict:
     """Confere e limita um evento, venha do link ou do Calendario do Mac."""
     start, end = (datetime.fromisoformat(str(event[k]).replace("Z", "+00:00")) for k in ("start", "end"))
     if start.tzinfo is None or end.tzinfo is None:
-        raise ValueError("evento sem fuso")
+        raise ValueError(tr('evento sem fuso', 'event without time zone'))
     return {"title": " ".join(str(event.get("title") or "").split())[:200], "start": start.isoformat(),
             "end": end.isoformat(), "location": " ".join(str(event.get("location") or "").split())[:120],
             "zone": str(event.get("zone") or "")[:60]}

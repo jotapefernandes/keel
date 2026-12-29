@@ -37,7 +37,9 @@ def _cfg() -> Config:
     try:
         cfg = config.load(state)
     except FileNotFoundError:
-        cfg = Config(DEFAULT_URL, Path.home() / "Moodle", state, ())
+        # antes da primeira configuracao vale o idioma do Mac, que o app informa
+        language = "en" if os.environ.get("MOODLESYNC_LANG") == "en" else "pt"
+        cfg = Config(DEFAULT_URL, Path.home() / "Moodle", state, (), language=language)
     set_language(cfg.language)
     return cfg
 
@@ -137,7 +139,7 @@ def agenda_refresh(cfg: Config, data: dict) -> dict:
         except agenda.CalendarError as error:
             problem = str(error)
     if not events and data.get("events"):
-        for raw in data["events"][:5000]:
+        for raw in data["events"][:agenda.MAX_EVENTS]:
             try:
                 events.append(agenda.clean(raw))
             except (KeyError, ValueError, TypeError):
@@ -457,7 +459,7 @@ def settings(cfg: Config, data: dict) -> dict:
         changes["extra_ids"] = tuple(int(i) for i in data["extra"])
     if "semester" in data:
         chosen = dict(cfg.semesters)
-        course_id, label = int(data["semester"][0]), str(data["semester"][1]).strip()
+        course_id, label = int(data["semester"][0]), str(data["semester"][1]).strip()[:40]
         chosen.pop(course_id, None)
         if label:
             chosen[course_id] = label
@@ -551,6 +553,9 @@ def main(argv: list | None = None) -> int:
         return 1
     except MoodleError as error:
         emit({"ok": False, "code": error.code, "error": str(error)})
+        return 1
+    except (agenda.CalendarError, keychain.KeychainError) as error:  # ja vem escrito para quem usa
+        emit({"ok": False, "code": "internal", "error": str(error)})
         return 1
     except Exception as error:  # o app mostra a mensagem em vez de fechar
         emit({"ok": False, "code": "internal", "error": "%s: %s" % (type(error).__name__, error)})

@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .models import Config
+from .i18n import tr
 
 
 def default_state_dir() -> Path:
@@ -20,21 +21,21 @@ def default_state_dir() -> Path:
 def validate_base_url(url: str) -> str:
     url = url.strip().rstrip("/")
     if any(c.isspace() or ord(c) < 32 or c == "\\" for c in url):  # S8
-        raise ValueError("a URL nao pode ter espacos, barras invertidas ou caracteres de controle")
+        raise ValueError(tr('a URL nao pode ter espacos, barras invertidas ou caracteres de controle', 'the URL cannot contain spaces, backslashes or control characters'))
     parts = urlsplit(url)
     host = parts.hostname
     if not host:
-        raise ValueError("URL sem servidor: use algo como https://moodle.exemplo.fr")
+        raise ValueError(tr('URL sem servidor: use algo como https://moodle.exemplo.fr', 'URL has no server: use something like https://moodle.example.edu'))
     if parts.username or parts.password or parts.query or parts.fragment or "?" in url or "#" in url:
-        raise ValueError("a URL do Moodle nao pode ter usuario, parametros ou ancora")
+        raise ValueError(tr('a URL do Moodle nao pode ter usuario, parametros ou ancora', 'the Moodle URL cannot contain a user, parameters or an anchor'))
     if parts.scheme == "http":
         if host not in ("127.0.0.1", "localhost"):
             raise ValueError("use https (http so e aceito em 127.0.0.1/localhost)")
     elif parts.scheme != "https":
-        raise ValueError("a URL precisa comecar com https://")
+        raise ValueError(tr('a URL precisa comecar com https://', 'the URL must start with https://'))
     path = parts.path.lower()
     if path.endswith(".php") or path.endswith("/my"):
-        raise ValueError("use so o endereco do site, sem %s" % parts.path)
+        raise ValueError(tr('use so o endereco do site, sem %s', 'use only the site address, without %s') % parts.path)
     parts.port  # ValueError se a porta for invalida
     return url
 

@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlencode
 from .api import build_opener, post_json
 from .config import validate_base_url
 from .models import ServiceUnavailable
+from .i18n import tr
 
 
 def token_from_password(base_url: str, username: str, password: str, service: str) -> str:
@@ -20,7 +21,7 @@ def token_from_password(base_url: str, username: str, password: str, service: st
                      30, password)
     token = data.get("token") if isinstance(data, dict) else None
     if not token:
-        raise ServiceUnavailable("invalidresponse", "o servidor nao devolveu um token")
+        raise ServiceUnavailable("invalidresponse", tr('o servidor nao devolveu um token', 'the server did not return a token'))
     return str(token)
 
 
@@ -40,13 +41,13 @@ def parse_launch_token(pasted: str, base_url: str, passport: str) -> str:
     try:
         raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4), validate=True).decode("ascii")
     except (binascii.Error, ValueError):
-        raise ValueError("o trecho depois de token= nao e base64 valido (copiou inteiro?)") from None
+        raise ValueError(tr('o trecho depois de token= nao e base64 valido (copiou inteiro?)', 'the part after token= is not valid base64 (did you copy all of it?)')) from None
     parts = raw.split(":::")
     if len(parts) < 2:
         raise ValueError("conteudo do token em formato inesperado")
     expected = hashlib.md5((validate_base_url(base_url) + passport).encode("utf-8")).hexdigest()
     if not hmac.compare_digest(parts[0].encode("ascii"), expected.encode("ascii")):
-        raise ValueError("assinatura nao confere: URL diferente da do site, ou link de outra tentativa")
+        raise ValueError(tr('assinatura nao confere: URL diferente da do site, ou link de outra tentativa', 'signature does not match: the URL differs from the site, or the link is from another attempt'))
     if not re.fullmatch(r"[A-Za-z0-9]+", parts[1]):
-        raise ValueError("token com caracteres inesperados")
+        raise ValueError(tr('token com caracteres inesperados', 'token has unexpected characters'))
     return parts[1]

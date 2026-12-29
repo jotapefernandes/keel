@@ -28,7 +28,11 @@ O Keel copia os materiais do seu Moodle para pastas numeradas, organizadas por s
 | 🔔 **Avisos** | Notificação de arquivo novo, versão nova e anúncio. |
 | 🗂️ **Nada se perde** | Arquivo alterado vira um segundo arquivo, marcado como versão nova. |
 | 🧭 **Linha do tempo** | Um índice com tudo, para abrir no navegador. |
-| 🌍 **Dois idiomas** | Português e inglês. |
+| 📅 **Agenda** | Aulas, salas e provas do calendário da escola; o que já acabou vai para "Finalizadas". |
+| 🔎 **Matrícula** | Todas as disciplinas do seu Moodle, por nome ou professor, dizendo se dá para se matricular sozinho. |
+| 📄 **Arquivos** | Tudo o que foi baixado, filtrado por disciplina ou por quem enviou. |
+| ❓ **Manual no app** | Primeiros passos, tour guiado e busca. |
+| 🌍 **Dois idiomas** | Interface em português e inglês. |
 
 ## 📥 Instalar
 
@@ -58,12 +62,14 @@ Vem desligada. Ligada, ela procura disciplinas abertas a visitantes sem senha, o
   <img src="docs/menu.png" alt="Painel do Keel na barra de menus: claro, escuro e sincronizando (dados de exemplo)" width="100%">
 </p>
 
-<p align="center"><sub>O painel novo chega na próxima versão. As telas usam disciplinas inventadas.</sub></p>
+<p align="center"><sub>As telas usam disciplinas inventadas.</sub></p>
 
 ## 🔒 Privacidade e segurança
 
 - O app só lê o Moodle. O token de acesso fica no Keychain do Mac.
-- Nada é enviado a outro servidor, exceto a consulta de atualização ao GitHub.
+- Nada é enviado a outro servidor, exceto a consulta de atualização ao GitHub e, se você ligar, a leitura do link do calendário da escola.
+- Imagens `.svg` e páginas `.xhtml` do curso são salvas com `.txt` no fim, porque o navegador executaria o script delas; páginas `.html` baixadas não rodam script e só exibem vídeos do YouTube, Vimeo e Dailymotion.
+- O link do calendário é pessoal e fica no Keychain. O Calendário do Mac só é lido, e só se você permitir.
 - O app procura versão nova ao abrir e a cada 6 horas, compila no seu Mac e reabre. Dá para desligar em **Ajustes**.
 - As atualizações automáticas pedem uma etiqueta assinada com a chave em `release_signers`. **A instalação pelo comando acima não tem essa garantia**: ela executa o que estiver neste repositório.
 
@@ -77,7 +83,7 @@ Vem desligada. Ligada, ela procura disciplinas abertas a visitantes sem senha, o
 
 ## English
 
-Keel is an unofficial macOS app that copies your Moodle course files into numbered folders by semester, tells you what is new and keeps old versions. Interface in Portuguese and English. Requires macOS 14+ and a Moodle with the mobile app service enabled.
+Keel is an unofficial macOS app that copies your Moodle course files into numbered folders by semester, tells you what is new and keeps old versions. Interface in Portuguese and English, with a built-in guide and tour, a school-calendar schedule (classes, rooms, exams), a course finder that says whether you can self-enrol, and file filtering by course or uploader. Requires macOS 14+ and a Moodle with the mobile app service enabled.
 
 Install with the command in [Instalar](#-instalar): the app is built on your own Mac. Automatic updates require a signed tag; the one-line installer does not, so it runs whatever is in this repository.
 

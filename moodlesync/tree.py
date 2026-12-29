@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
 from .api import pluginfile_url
+from .i18n import tr
 
 
 @dataclass
@@ -143,7 +144,7 @@ def _folder_of(cmid: int, title: str, files: list, base_url: str) -> Node:
                 dirs[walked] = Node("m:%d:%s" % (cmid, walked), "folder", part, cmid=cmid)
                 parent.children.append(dirs[walked])
             parent = dirs[walked]
-        name = content.get("filename") or "arquivo"
+        name = content.get("filename") or tr('arquivo', 'file')
         key = "f:%d:%s%s" % (cmid, path, name)
         parent.children.append(_leaf(content, key, name, cmid, base_url))
     return root
@@ -173,7 +174,7 @@ def _module(module: dict, base_url: str) -> list:
         # o primeiro e o principal; extras ficam ao lado, sem trocar a chave dele
         extras = []
         for content in contents[1:]:
-            name = content.get("filename") or "arquivo"
+            name = content.get("filename") or tr('arquivo', 'file')
             key = "f:%d:%s%s" % (cmid, content.get("filepath") or "/", name)
             extras.append(_leaf(content, key, name, cmid, base_url))
         main = _leaf(contents[0], "f:%d:main" % cmid, title, cmid, base_url)
@@ -212,8 +213,8 @@ def build(contents: list[dict], base_url: str) -> Node:
     def section_node(section: dict) -> Node:
         sid = int(section["id"])
         used.add(sid)
-        title = "Outros" if sid == -1 else (
-            _name(section.get("name")) or "Secao %s" % section.get("section", sid))
+        title = tr('Outros', 'Other') if sid == -1 else (
+            _name(section.get("name")) or tr('Secao %s', 'Section %s') % section.get("section", sid))
         node = Node("s:%d" % sid, "section", title, restricted=not _visible(section))
         seen.add(node.key)
         node.children.extend(unique(_embedded(section.get("summary"), base_url, "s%d" % sid, None)))

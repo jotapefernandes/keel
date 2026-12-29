@@ -28,13 +28,26 @@ def first_seen(state_dir, ids: list, save: bool = True) -> dict:
     return known
 
 
+NO_SEMESTER = ("Sem semestre", "No semester")
+
+
+def _in_language(label: str) -> str:
+    """Um semestre escolhido a mao num idioma aparece no idioma atual (nao vira pasta dupla)."""
+    numbered = re.fullmatch(r"(\d+)º semestre|Semester (\d+)", label)
+    if numbered:
+        return tr("%dº semestre", "Semester %d") % int(numbered.group(1) or numbered.group(2))
+    if label in NO_SEMESTER:
+        return tr(*NO_SEMESTER)
+    return label
+
+
 def semester_label(course: dict, category: str | None, overrides: dict,
                    term_start: str = "", seen: int = 0) -> str:
     """Rotulo do semestre. A categoria (ex.: IT-M1-S1) vale mais que a data de inicio,
     porque disciplinas reaproveitadas guardam datas antigas."""
     chosen = overrides.get(int(course["id"]))
     if chosen:
-        return chosen
+        return _in_language(chosen)
     if term_start:  # os semestres do aluno: 6 meses cada, a partir do primeiro
         year, month = (int(x) for x in term_start.split("-"))
         # a data do Moodle pode ser antiga (disciplina reaproveitada): vale a mais recente
@@ -46,7 +59,7 @@ def semester_label(course: dict, category: str | None, overrides: dict,
         return "%s %s" % match.groups()
     start = int(course.get("startdate") or 0)
     if not start:
-        return tr("Sem semestre", "No semester")
+        return tr(*NO_SEMESTER)
     when = datetime.fromtimestamp(start)
     year = when.year if when.month >= 8 else when.year - 1
     half = "S1" if when.month >= 8 else "S2"

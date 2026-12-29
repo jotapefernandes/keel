@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from itertools import product
 from string import ascii_lowercase
+from .i18n import tr
 
 STEP = 10
 
@@ -29,7 +30,7 @@ def _between(lo: tuple, hi: tuple, count: int, used: set) -> list:
             if lo < (n, s) < hi and (n, s) not in used)
         if len(found) >= count:
             return found[:count]
-    raise ValueError("sem espaco de numeracao; rode renumber")
+    raise ValueError(tr('sem espaco de numeracao; use Renumerar', 'no numbering room left; use Renumber'))
 
 
 def assign(existing: dict[str, tuple[int, str]],

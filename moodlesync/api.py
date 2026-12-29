@@ -18,6 +18,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsp
 
 from .config import validate_base_url
 from .models import AuthError, MoodleError, ServiceUnavailable
+from .i18n import tr
 
 MAX_REPLY = 64 * 1024 * 1024
 AUTH_CODES = {"invalidtoken", "invalidlogin"}
@@ -128,7 +129,7 @@ def post_json(opener, url: str, fields: list, timeout: float, secret: str = "") 
         with opener.open(request, timeout=timeout) as resp:
             body = resp.read(MAX_REPLY + 1)
             if len(body) > MAX_REPLY:  # S9: resposta sem fim nao enche a memoria
-                raise ServiceUnavailable("invalidresponse", "resposta grande demais do servidor")
+                raise ServiceUnavailable("invalidresponse", tr('resposta grande demais do servidor', 'server reply too large'))
     except urllib.error.HTTPError as exc:
         status = exc.code
         try:
@@ -141,18 +142,18 @@ def post_json(opener, url: str, fields: list, timeout: float, secret: str = "") 
         reason = str(getattr(exc, "reason", exc))
         if secret:
             reason = reason.replace(secret, "***")
-        raise MoodleError("network", "falha de rede: %s" % reason) from None
+        raise MoodleError("network", tr('falha de rede: %s', 'network failure: %s') % reason) from None
     try:
         data = json.loads(body.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         if status >= 500:
-            raise MoodleError("http%d" % status, "erro HTTP %d" % status) from None
+            raise MoodleError("http%d" % status, tr('erro HTTP %d', 'HTTP error %d') % status) from None
         raise ServiceUnavailable(
-            "invalidresponse", "resposta nao-JSON do servidor (HTTP %d)" % status) from None
+            "invalidresponse", tr('resposta nao-JSON do servidor (HTTP %d)', 'server reply is not JSON (HTTP %d)') % status) from None
     if isinstance(data, dict) and ("errorcode" in data or "exception" in data):
         raise error_from(data, secret)
     if status != 200:
-        raise MoodleError("http%d" % status, "erro HTTP %d" % status)
+        raise MoodleError("http%d" % status, tr('erro HTTP %d', 'HTTP error %d') % status)
     return data
 
 
@@ -233,7 +234,7 @@ class MoodleClient:
                  on_chunk=None) -> tuple[str, int]:
         url = pluginfile_url(self.base_url, fileurl)
         if url is None:
-            raise MoodleError("externalhost", "arquivo fora do Moodle: nao baixado")
+            raise MoodleError("externalhost", tr('arquivo fora do Moodle: nao baixado', 'file is outside Moodle: not downloaded'))
         request = urllib.request.Request(
             url, data=urlencode([("token", self.token)]).encode("ascii"), method="POST",
             headers={"User-Agent": "moodle-sync"})
@@ -256,13 +257,13 @@ class MoodleClient:
                     if isinstance(data, dict) and "errorcode" in data:
                         raise error_from(data, self.token)
                 if length is not None and length > max_bytes:
-                    raise MoodleError("toolarge", "arquivo maior que o limite")
+                    raise MoodleError("toolarge", tr('arquivo maior que o limite', 'file larger than the limit'))
                 with open(str(dest), "wb") as out:
                     chunk = first or resp.read(65536)
                     while chunk:
                         size += len(chunk)
                         if size > max_bytes:
-                            raise MoodleError("toolarge", "arquivo maior que o limite")
+                            raise MoodleError("toolarge", tr('arquivo maior que o limite', 'file larger than the limit'))
                         digest.update(chunk)
                         out.write(chunk)
                         if on_chunk:
@@ -274,10 +275,10 @@ class MoodleClient:
         except urllib.error.HTTPError as exc:
             code = exc.code
             exc.close()
-            raise MoodleError("http%d" % code, "erro HTTP %d no download" % code) from None
+            raise MoodleError("http%d" % code, tr('erro HTTP %d no download', 'HTTP error %d while downloading') % code) from None
         except (urllib.error.URLError, http.client.HTTPException, ConnectionError, socket.timeout) as exc:
             reason = str(getattr(exc, "reason", exc)).replace(self.token, "***")
-            raise MoodleError("network", "falha no download: %s" % reason) from None
+            raise MoodleError("network", tr('falha no download: %s', 'download failed: %s') % reason) from None
         finally:
             if not complete and os.path.exists(str(dest)):
                 os.unlink(str(dest))
